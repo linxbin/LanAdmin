@@ -95,6 +95,54 @@ app.MapGet("/api/agent-updates/status", async (AgentUpdateService updates, Cance
     return Results.Ok(await updates.GetAssignmentsAsync(cancellationToken));
 });
 
+app.MapGet("/api/print-audits/summary", async (
+    DateTimeOffset? from,
+    DateTimeOffset? to,
+    string? agentId,
+    string? userName,
+    IDeviceRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var range = NormalizePrintAuditRange(from, to);
+    if (range is null)
+    {
+        return Results.BadRequest("Print audit range must be no longer than 366 days.");
+    }
+
+    var summary = await repository.GetPrintAuditSummaryAsync(
+        range.Value.From,
+        range.Value.To,
+        agentId,
+        userName,
+        cancellationToken);
+    return Results.Ok(summary);
+});
+
+app.MapGet("/api/print-audits", async (
+    DateTimeOffset? from,
+    DateTimeOffset? to,
+    string? agentId,
+    string? userName,
+    int? limit,
+    IDeviceRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var range = NormalizePrintAuditRange(from, to);
+    if (range is null)
+    {
+        return Results.BadRequest("Print audit range must be no longer than 366 days.");
+    }
+
+    var records = await repository.GetPrintAuditRecordsAsync(
+        range.Value.From,
+        range.Value.To,
+        agentId,
+        userName,
+        limit ?? 200,
+        cancellationToken);
+    return Results.Ok(records);
+});
+
 app.MapPost("/api/devices/request-agent-update-batch", async (
     BatchRequestAgentUpdateRequest request,
     AgentUpdateService updates,
@@ -450,6 +498,25 @@ app.Map("/ws/agent", async context =>
 
                         break;
                     }
+                    case AgentMessageTypes.PrintAuditBatch:
+                    {
+                        var batch = envelope.Payload.Deserialize<PrintAuditBatchMessage>(JsonDefaults.Options);
+                        if (batch is null ||
+                            !string.Equals(batch.AgentId, connectedAgentId, StringComparison.OrdinalIgnoreCase) ||
+                            batch.Records is null ||
+                            batch.Records.Count > 100)
+                        {
+                            break;
+                        }
+
+                        var records = batch.Records
+                            .Where(record => string.Equals(record.AgentId, connectedAgentId, StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+                        var acceptedIds = await repository.AddPrintAuditRecordsAsync(records, context.RequestAborted);
+                        var ack = new PrintAuditAckMessage(batch.BatchId, batch.AgentId, acceptedIds);
+                        await connections.SendPrintAuditAckAsync(batch.AgentId, ack, context.RequestAborted);
+                        break;
+                    }
                     default:
                         logger.LogWarning("Unknown agent message type: {Type}", envelope.Type);
                         break;
@@ -487,6 +554,18 @@ static string BuildAgentWebSocketUrl(string serverBaseUrl)
     }
 
     return builder.Uri.ToString();
+}
+
+static (DateTimeOffset From, DateTimeOffset To)? NormalizePrintAuditRange(DateTimeOffset? from, DateTimeOffset? to)
+{
+    var normalizedFrom = (from ?? DateTimeOffset.UtcNow.Date).ToUniversalTime();
+    var normalizedTo = (to ?? DateTimeOffset.UtcNow.AddDays(1).Date).ToUniversalTime();
+    if (normalizedTo <= normalizedFrom || normalizedTo - normalizedFrom > TimeSpan.FromDays(366))
+    {
+        return null;
+    }
+
+    return (normalizedFrom, normalizedTo);
 }
 
 static bool TryValidateShutdownThresholdDays(int shutdownThresholdDays, out string? errorMessage)

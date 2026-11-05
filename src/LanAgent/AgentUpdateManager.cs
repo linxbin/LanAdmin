@@ -49,10 +49,32 @@ internal sealed class AgentUpdateManager
             {
                 File.Delete(PendingMarkerPath);
             }
+
+            CleanupDownloadedPackages();
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Failed to remove the completed agent update marker.");
+            _logger.LogWarning(ex, "Failed to clean completed agent update files.");
+        }
+    }
+
+    private static void CleanupDownloadedPackages()
+    {
+        if (!Directory.Exists(UpdateDirectory))
+        {
+            return;
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(UpdateDirectory))
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A previous installer may still be exiting. A later successful update retries cleanup.
+            }
         }
     }
 
@@ -71,7 +93,9 @@ internal sealed class AgentUpdateManager
         Directory.CreateDirectory(UpdateDirectory);
         var versionDirectory = Path.Combine(UpdateDirectory, command.Release.Version);
         Directory.CreateDirectory(versionDirectory);
-        var packagePath = Path.Combine(versionDirectory, "LanAgentSetup.exe");
+        var packagePath = Path.Combine(
+            versionDirectory,
+            $"LanAgentSetup-{command.CommandId}-{Guid.NewGuid():N}.exe");
         var tempPath = packagePath + ".download";
 
         try
@@ -87,7 +111,7 @@ internal sealed class AgentUpdateManager
                 throw new InvalidOperationException("Downloaded agent package SHA-256 does not match the published release.");
             }
 
-            File.Move(tempPath, packagePath, overwrite: true);
+            File.Move(tempPath, packagePath);
             SavePendingMarker(new PendingAgentUpdate(command.CommandId, command.Release.Version, DateTimeOffset.UtcNow));
 
             await reportStatusAsync(CreateStatus(command, AgentUpdateStatus.Installing), cancellationToken);

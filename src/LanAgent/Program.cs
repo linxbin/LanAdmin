@@ -23,6 +23,8 @@ internal static class Program
         builder.Logging.ClearProviders();
         builder.Logging.AddConsole();
         builder.Logging.AddProvider(new FileLoggerProvider(fileLoggerOptions));
+        builder.Services.AddSingleton<PrintAuditOutbox>();
+        builder.Services.AddHostedService<PrintAuditMonitor>();
         builder.Services.AddHostedService<Worker>();
 
         await builder.Build().RunAsync();

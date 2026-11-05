@@ -1,6 +1,6 @@
 #define MyAppName "LanAdmin Agent"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.2"
 #endif
 #define MyAppPublisher "LanAdmin"
 #define AgentServiceName "LanAgent"

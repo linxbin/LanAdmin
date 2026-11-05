@@ -70,11 +70,41 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
                 Value TEXT NOT NULL,
                 UpdatedAt TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS PrintAuditRecords (
+                AuditId TEXT PRIMARY KEY,
+                AgentId TEXT NOT NULL,
+                JobId INTEGER NOT NULL,
+                PrinterName TEXT NOT NULL,
+                UserName TEXT NOT NULL,
+                DocumentName TEXT NOT NULL DEFAULT '',
+                SubmittedAt TEXT NOT NULL,
+                CompletedAt TEXT NOT NULL,
+                TotalPages INTEGER NOT NULL,
+                PagesPrinted INTEGER NOT NULL,
+                Copies INTEGER NOT NULL,
+                DuplexMode TEXT NOT NULL,
+                ColorMode INTEGER NOT NULL,
+                ColorPages INTEGER NOT NULL,
+                MonochromePages INTEGER NOT NULL,
+                UnknownColorPages INTEGER NOT NULL,
+                Status INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS IX_PrintAuditRecords_CompletedAt
+            ON PrintAuditRecords(CompletedAt);
+
+            CREATE INDEX IF NOT EXISTS IX_PrintAuditRecords_AgentId_CompletedAt
+            ON PrintAuditRecords(AgentId, CompletedAt);
+
+            CREATE INDEX IF NOT EXISTS IX_PrintAuditRecords_UserName_CompletedAt
+            ON PrintAuditRecords(UserName, CompletedAt);
             """;
 
         await command.ExecuteNonQueryAsync(cancellationToken);
         await EnsureDeviceColumnExistsAsync(connection, "UptimeSeconds", "INTEGER NOT NULL DEFAULT 0", cancellationToken);
         await EnsureDeviceColumnExistsAsync(connection, "ShutdownThresholdDays", $"INTEGER NOT NULL DEFAULT {ShutdownThresholdDefaults.DefaultDays}", cancellationToken);
+        await EnsurePrintAuditColumnExistsAsync(connection, "DocumentName", "TEXT NOT NULL DEFAULT ''", cancellationToken);
     }
 
     public async Task UpsertRegistrationAsync(AgentRegisterMessage message, CancellationToken cancellationToken)
@@ -728,6 +758,185 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         return marked;
     }
 
+    public async Task<IReadOnlyList<string>> AddPrintAuditRecordsAsync(
+        IReadOnlyList<PrintAuditRecordDto> records,
+        CancellationToken cancellationToken)
+    {
+        var acceptedAuditIds = new List<string>();
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+        foreach (var record in records)
+        {
+            if (!IsValidPrintAuditRecord(record))
+            {
+                continue;
+            }
+
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText =
+                """
+                INSERT OR IGNORE INTO PrintAuditRecords (
+                    AuditId, AgentId, JobId, PrinterName, UserName, DocumentName, SubmittedAt, CompletedAt,
+                    TotalPages, PagesPrinted, Copies, DuplexMode, ColorMode, ColorPages,
+                    MonochromePages, UnknownColorPages, Status)
+                VALUES (
+                    $auditId, $agentId, $jobId, $printerName, $userName, $documentName, $submittedAt, $completedAt,
+                    $totalPages, $pagesPrinted, $copies, $duplexMode, $colorMode, $colorPages,
+                    $monochromePages, $unknownColorPages, $status);
+                """;
+            command.Parameters.AddWithValue("$auditId", record.AuditId);
+            command.Parameters.AddWithValue("$agentId", record.AgentId);
+            command.Parameters.AddWithValue("$jobId", record.JobId);
+            command.Parameters.AddWithValue("$printerName", record.PrinterName);
+            command.Parameters.AddWithValue("$userName", record.UserName);
+            command.Parameters.AddWithValue("$documentName", record.DocumentName ?? "");
+            command.Parameters.AddWithValue("$submittedAt", record.SubmittedAt.ToUniversalTime().ToString("O"));
+            command.Parameters.AddWithValue("$completedAt", record.CompletedAt.ToUniversalTime().ToString("O"));
+            command.Parameters.AddWithValue("$totalPages", record.TotalPages);
+            command.Parameters.AddWithValue("$pagesPrinted", record.PagesPrinted);
+            command.Parameters.AddWithValue("$copies", record.Copies);
+            command.Parameters.AddWithValue("$duplexMode", record.DuplexMode);
+            command.Parameters.AddWithValue("$colorMode", (int)record.ColorMode);
+            command.Parameters.AddWithValue("$colorPages", record.ColorPages);
+            command.Parameters.AddWithValue("$monochromePages", record.MonochromePages);
+            command.Parameters.AddWithValue("$unknownColorPages", record.UnknownColorPages);
+            command.Parameters.AddWithValue("$status", (int)record.Status);
+
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            acceptedAuditIds.Add(record.AuditId);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return acceptedAuditIds;
+    }
+
+    public async Task<PrintAuditSummaryDto> GetPrintAuditSummaryAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        string? agentId,
+        string? userName,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT COUNT(*),
+                   COALESCE(SUM(ColorPages + MonochromePages + UnknownColorPages), 0),
+                   COALESCE(SUM(ColorPages), 0),
+                   COALESCE(SUM(MonochromePages), 0),
+                   COALESCE(SUM(UnknownColorPages), 0)
+            FROM PrintAuditRecords
+            WHERE Status = $completed
+              AND CompletedAt >= $from
+              AND CompletedAt < $to
+              AND ($agentId IS NULL OR AgentId = $agentId)
+              AND ($userName IS NULL OR UserName = $userName);
+            """;
+        BindPrintAuditFilters(command, from, to, agentId, userName);
+        command.Parameters.AddWithValue("$completed", (int)PrintAuditStatus.Completed);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return new PrintAuditSummaryDto(0, 0, 0, 0, 0);
+        }
+
+        return new PrintAuditSummaryDto(
+            checked((int)reader.GetInt64(0)),
+            reader.GetInt64(1),
+            reader.GetInt64(2),
+            reader.GetInt64(3),
+            reader.GetInt64(4));
+    }
+
+    public async Task<IReadOnlyList<PrintAuditRecordDto>> GetPrintAuditRecordsAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        string? agentId,
+        string? userName,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT AuditId, AgentId, JobId, PrinterName, UserName, DocumentName, SubmittedAt, CompletedAt,
+                   TotalPages, PagesPrinted, Copies, DuplexMode, ColorMode, ColorPages,
+                   MonochromePages, UnknownColorPages, Status
+            FROM PrintAuditRecords
+            WHERE CompletedAt >= $from
+              AND CompletedAt < $to
+              AND ($agentId IS NULL OR AgentId = $agentId)
+              AND ($userName IS NULL OR UserName = $userName)
+            ORDER BY CompletedAt DESC
+            LIMIT $limit;
+            """;
+        BindPrintAuditFilters(command, from, to, agentId, userName);
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000));
+
+        var records = new List<PrintAuditRecordDto>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            records.Add(new PrintAuditRecordDto(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetInt32(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                DateTimeOffset.Parse(reader.GetString(6)),
+                DateTimeOffset.Parse(reader.GetString(7)),
+                reader.GetInt32(8),
+                reader.GetInt32(9),
+                reader.GetInt32(10),
+                reader.GetString(11),
+                (PrintColorMode)reader.GetInt32(12),
+                reader.GetInt32(13),
+                reader.GetInt32(14),
+                reader.GetInt32(15),
+                (PrintAuditStatus)reader.GetInt32(16)));
+        }
+
+        return records;
+    }
+
+    private static void BindPrintAuditFilters(
+        SqliteCommand command,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        string? agentId,
+        string? userName)
+    {
+        command.Parameters.AddWithValue("$from", from.ToUniversalTime().ToString("O"));
+        command.Parameters.AddWithValue("$to", to.ToUniversalTime().ToString("O"));
+        command.Parameters.AddWithValue("$agentId", string.IsNullOrWhiteSpace(agentId) ? DBNull.Value : agentId.Trim());
+        command.Parameters.AddWithValue("$userName", string.IsNullOrWhiteSpace(userName) ? DBNull.Value : userName.Trim());
+    }
+
+    private static bool IsValidPrintAuditRecord(PrintAuditRecordDto record)
+    {
+        return !string.IsNullOrWhiteSpace(record.AuditId) &&
+               record.AuditId.Length <= 128 &&
+               !string.IsNullOrWhiteSpace(record.AgentId) &&
+               !string.IsNullOrWhiteSpace(record.PrinterName) &&
+               record.PrinterName.Length <= 512 &&
+               record.UserName.Length <= 256 &&
+               (record.DocumentName is null || record.DocumentName.Length <= 1024) &&
+               record.TotalPages >= 0 &&
+               record.PagesPrinted >= 0 &&
+               record.Copies is >= 1 and <= 999 &&
+               record.ColorPages >= 0 &&
+               record.MonochromePages >= 0 &&
+               record.UnknownColorPages >= 0 &&
+               Enum.IsDefined(record.ColorMode) &&
+               Enum.IsDefined(record.Status);
+    }
+
     private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         var connection = new SqliteConnection(_connectionString);
@@ -760,6 +969,38 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
         await using var alterCommand = connection.CreateCommand();
         alterCommand.CommandText = $"ALTER TABLE Devices ADD COLUMN {columnName} {columnDefinition};";
+        await alterCommand.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task EnsurePrintAuditColumnExistsAsync(
+        SqliteConnection connection,
+        string columnName,
+        string columnDefinition,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA table_info(PrintAuditRecords);";
+
+        var exists = false;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+        }
+
+        if (exists)
+        {
+            return;
+        }
+
+        await using var alterCommand = connection.CreateCommand();
+        alterCommand.CommandText = $"ALTER TABLE PrintAuditRecords ADD COLUMN {columnName} {columnDefinition};";
         await alterCommand.ExecuteNonQueryAsync(cancellationToken);
     }
 

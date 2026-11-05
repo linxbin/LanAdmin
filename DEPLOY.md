@@ -67,7 +67,7 @@ Build the agent installer:
 
 ```powershell
 .\scripts\build-inno-agent.ps1 `
-  -Version "1.1.0" `
+  -Version "1.2.2" `
   -ServerBaseUrl "http://192.168.1.10:5000"
 ```
 
@@ -160,6 +160,21 @@ Server-side release metadata, packages, and assignment state are stored under `s
 The upload endpoint accepts packages up to 500 MB.
 
 The current implementation verifies transport size and SHA-256 integrity. Before exposing LanAdmin outside a trusted LAN, add API authentication, HTTPS, and Authenticode or another package-signature verification mechanism.
+
+## Print Audit
+
+The Agent monitors Windows print queues through the Windows spooler API. It records completed print jobs and reports:
+
+* printer and Windows user
+* document name reported by the Windows print job
+* submitted/completed time
+* total and printed pages
+* copies and simplex/duplex mode when available
+* color mode selected by the print job: `Color`, `Monochrome`, or `Unknown`
+
+Color pages are calculated from the print task's selected color mode. The Agent does not inspect document content and cannot determine which individual pages contain color. Document names are collected from the Windows print job metadata and may contain sensitive business information.
+
+Pending audit records are stored under `%ProgramData%\LanAdmin\Agent\print-audit-outbox.json` until the Server acknowledges them. The Server de-duplicates records by `AuditId`.
 
 ### Agent Silent Install
 

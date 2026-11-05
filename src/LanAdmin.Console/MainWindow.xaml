@@ -280,7 +280,7 @@
                             <TextBlock Margin="0,0,0,4" Text="发布版本" />
                             <TextBox x:Name="AgentUpdateVersionTextBox"
                                      Margin="0,0,0,8"
-                                     Text="1.1.0" />
+                                     Text="1.2.2" />
 
                             <StackPanel Margin="0,0,0,8" Orientation="Horizontal">
                                 <Button Width="120"
@@ -301,8 +301,37 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Binding="{Binding AgentId}" Header="Agent ID" Width="110" />
                                     <DataGridTextColumn Binding="{Binding TargetVersion}" Header="版本" Width="70" />
-                                    <DataGridTextColumn Binding="{Binding Status}" Header="状态" Width="80" />
+                                    <DataGridTextColumn Binding="{Binding StatusDisplay}" Header="状态" Width="90" />
                                     <DataGridTextColumn Binding="{Binding ErrorMessage}" Header="错误" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </GroupBox>
+
+                    <GroupBox Margin="0,0,0,12"
+                              Header="打印审计">
+                        <StackPanel Margin="8">
+                            <TextBlock x:Name="PrintAuditSummaryTextBlock"
+                                       Margin="0,0,0,8"
+                                       FontWeight="SemiBold"
+                                       Text="今日打印：0 页" />
+                            <TextBlock x:Name="PrintAuditBreakdownTextBlock"
+                                       Margin="0,0,0,8"
+                                       Foreground="#4B5563"
+                                       Text="彩色 0 | 黑白 0 | 未知 0 | 任务 0" />
+                            <DataGrid x:Name="PrintAuditDataGrid"
+                                      Height="220"
+                                      AutoGenerateColumns="False"
+                                      IsReadOnly="True"
+                                      HeadersVisibility="Column">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Binding="{Binding CompletedAt, StringFormat={}{0:MM-dd HH:mm:ss}}" Header="时间" Width="105" />
+                                    <DataGridTextColumn Binding="{Binding UserName}" Header="用户" Width="90" />
+                                    <DataGridTextColumn Binding="{Binding DocumentName}" Header="文档" Width="*" />
+                                    <DataGridTextColumn Binding="{Binding PrinterName}" Header="打印机" Width="130" />
+                                    <DataGridTextColumn Binding="{Binding CountedPages}" Header="页数" Width="55" />
+                                    <DataGridTextColumn Binding="{Binding ColorModeDisplay}" Header="模式" Width="70" />
+                                    <DataGridTextColumn Binding="{Binding StatusDisplay}" Header="状态" Width="80" />
                                 </DataGrid.Columns>
                             </DataGrid>
                         </StackPanel>

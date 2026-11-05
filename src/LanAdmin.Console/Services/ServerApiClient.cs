@@ -157,6 +157,32 @@ public sealed class ServerApiClient
                ?? new BatchRequestAgentUpdateResult(agentIds.Count, 0, "");
     }
 
+    public async Task<PrintAuditSummaryDto> GetPrintAuditSummaryAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        string? agentId = null,
+        string? userName = null)
+    {
+        var path = BuildPrintAuditPath("/api/print-audits/summary", from, to, agentId, userName, null);
+        using var response = await _httpClient.GetAsync(path);
+        response.EnsureSuccessStatusCode();
+
+        await using var stream = await response.Content.ReadAsStreamAsync();
+        return await JsonSerializer.DeserializeAsync<PrintAuditSummaryDto>(stream, _jsonOptions)
+               ?? new PrintAuditSummaryDto(0, 0, 0, 0, 0);
+    }
+
+    public async Task<IReadOnlyList<PrintAuditRecordDto>> GetPrintAuditsAsync(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        string? agentId = null,
+        string? userName = null,
+        int limit = 200)
+    {
+        var path = BuildPrintAuditPath("/api/print-audits", from, to, agentId, userName, limit);
+        return await GetAsync<PrintAuditRecordDto>(path);
+    }
+
     public async Task<ReminderStyleDto> GetReminderStyleAsync()
     {
         using var response = await _httpClient.GetAsync("/api/reminder-style");
@@ -199,6 +225,38 @@ public sealed class ServerApiClient
         await using var stream = await response.Content.ReadAsStreamAsync();
         var result = await JsonSerializer.DeserializeAsync<List<T>>(stream, _jsonOptions);
         return result ?? new List<T>();
+    }
+
+    private static string BuildPrintAuditPath(
+        string basePath,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        string? agentId,
+        string? userName,
+        int? limit)
+    {
+        var values = new List<string>
+        {
+            $"from={Uri.EscapeDataString(from.ToString("O"))}",
+            $"to={Uri.EscapeDataString(to.ToString("O"))}"
+        };
+
+        if (!string.IsNullOrWhiteSpace(agentId))
+        {
+            values.Add($"agentId={Uri.EscapeDataString(agentId.Trim())}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(userName))
+        {
+            values.Add($"userName={Uri.EscapeDataString(userName.Trim())}");
+        }
+
+        if (limit.HasValue)
+        {
+            values.Add($"limit={limit.Value}");
+        }
+
+        return $"{basePath}?{string.Join("&", values)}";
     }
 }
 

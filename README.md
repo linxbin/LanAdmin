@@ -15,6 +15,7 @@
 - **自动关机提醒** — 设备运行时间超过阈值时，自动弹窗提醒用户关机（每天一次）
 - **手动关机提醒** — 管理员可向选中设备即时推送关机提醒弹窗
 - **Agent 远程升级** — 管理端发布升级包并批量推送，离线设备上线后继续执行，支持下载校验和状态回报
+- **打印审计** — Agent 监听本机打印队列，上报文档名称及按任务选择的彩色/黑白页数，支持断线补报和汇总查询
 - **设备搜索** — 按主机名或 Agent ID 搜索设备
 
 ## 系统架构
@@ -119,7 +120,7 @@ dotnet build LanAdmin.sln
 
    ```powershell
    .\scripts\build-inno-agent.ps1 `
-     -Version "1.2.0" `
+     -Version "1.2.2" `
      -ServerBaseUrl "http://192.168.1.10:5000"
    ```
 
@@ -147,6 +148,8 @@ dotnet build LanAdmin.sln
 | POST | `/api/agent-updates/package?version={version}` | 上传 Agent 安装包 |
 | GET | `/api/agent-updates/package/{version}` | 下载 Agent 安装包 |
 | GET | `/api/agent-updates/status` | 查询设备升级状态 |
+| GET | `/api/print-audits/summary` | 查询打印页数汇总 |
+| GET | `/api/print-audits` | 查询打印审计明细 |
 | GET | `/api/events` | 查询事件日志 |
 | GET | `/api/groups` | 查询分组列表 |
 | POST | `/api/groups` | 创建分组 |

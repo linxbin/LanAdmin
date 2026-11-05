@@ -6,7 +6,7 @@ param(
     [string]$LogPath,
     [string]$LogLevel,
     [string]$RuntimeIdentifier,
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.2.2",
     [switch]$SelfContained
 )
 

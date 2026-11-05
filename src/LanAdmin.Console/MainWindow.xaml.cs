@@ -23,7 +23,8 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<DeviceGroupViewModel> _deviceGroups = new();
     private readonly ObservableCollection<DeviceEventDto> _events = new();
     private readonly ObservableCollection<DeviceGroupDto> _groups = new();
-    private readonly ObservableCollection<AgentUpdateAssignmentDto> _agentUpdateAssignments = new();
+    private readonly ObservableCollection<AgentUpdateAssignmentRowViewModel> _agentUpdateAssignments = new();
+    private readonly ObservableCollection<PrintAuditRowViewModel> _printAuditRecords = new();
     private readonly DispatcherTimer _refreshTimer;
     private readonly Dictionary<string, bool> _groupExpansionStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _checkedAgentIds = new(StringComparer.OrdinalIgnoreCase);
@@ -46,6 +47,7 @@ public partial class MainWindow : Window
         GroupsComboBox.ItemsSource = _groups;
         ManageGroupsListBox.ItemsSource = _groups;
         AgentUpdateStatusDataGrid.ItemsSource = _agentUpdateAssignments;
+        PrintAuditDataGrid.ItemsSource = _printAuditRecords;
 
         _refreshTimer = new DispatcherTimer
         {
@@ -94,6 +96,7 @@ public partial class MainWindow : Window
             UpdateSelectedDeviceDisplay();
             await RefreshEventsAsync();
             await RefreshAgentUpdateStateAsync();
+            await RefreshPrintAuditAsync();
 
             StatusTextBlock.Text = $"上次刷新 {DateTime.Now:HH:mm:ss}";
         }
@@ -520,7 +523,33 @@ public partial class MainWindow : Window
             : $"当前发布版本: {release.Version} | {release.SizeBytes / 1024d / 1024d:F1} MB | SHA-256: {release.Sha256[..Math.Min(12, release.Sha256.Length)]}...";
 
         var assignments = await _apiClient.GetAgentUpdateStatusesAsync();
-        ReplaceItems(_agentUpdateAssignments, assignments.Take(100));
+        ReplaceItems(
+            _agentUpdateAssignments,
+            assignments.Take(100).Select(assignment => new AgentUpdateAssignmentRowViewModel(assignment)));
+    }
+
+    private async Task RefreshPrintAuditAsync()
+    {
+        var beijingNow = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, BeijingTimeZone);
+        var from = new DateTimeOffset(
+            beijingNow.Year,
+            beijingNow.Month,
+            beijingNow.Day,
+            0,
+            0,
+            0,
+            beijingNow.Offset);
+        var to = from.AddDays(1);
+
+        var summary = await _apiClient.GetPrintAuditSummaryAsync(from, to);
+        PrintAuditSummaryTextBlock.Text = $"今日打印：{summary.TotalPages} 页";
+        PrintAuditBreakdownTextBlock.Text =
+            $"彩色 {summary.ColorPages} | 黑白 {summary.MonochromePages} | 未知 {summary.UnknownColorPages} | 任务 {summary.JobCount}";
+
+        var records = await _apiClient.GetPrintAuditsAsync(from, to, limit: 200);
+        ReplaceItems(
+            _printAuditRecords,
+            records.Select(record => new PrintAuditRowViewModel(ToBeijingPrintAudit(record))));
     }
 
     private async void UploadAgentUpdateButton_Click(object sender, RoutedEventArgs e)
@@ -1239,6 +1268,15 @@ public partial class MainWindow : Window
         };
     }
 
+    private static PrintAuditRecordDto ToBeijingPrintAudit(PrintAuditRecordDto record)
+    {
+        return record with
+        {
+            SubmittedAt = TimeZoneInfo.ConvertTime(record.SubmittedAt, BeijingTimeZone),
+            CompletedAt = TimeZoneInfo.ConvertTime(record.CompletedAt, BeijingTimeZone)
+        };
+    }
+
     private static void ReplaceItems<T>(ObservableCollection<T> target, IEnumerable<T> source)
     {
         target.Clear();
@@ -1346,6 +1384,65 @@ public partial class MainWindow : Window
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
         }
+    }
+
+    private sealed class AgentUpdateAssignmentRowViewModel
+    {
+        public AgentUpdateAssignmentRowViewModel(AgentUpdateAssignmentDto assignment)
+        {
+            AgentId = assignment.AgentId;
+            TargetVersion = assignment.TargetVersion;
+            ErrorMessage = assignment.ErrorMessage;
+            StatusDisplay = assignment.Status switch
+            {
+                AgentUpdateStatus.Pending => "等待执行",
+                AgentUpdateStatus.Downloading => "正在下载",
+                AgentUpdateStatus.Verifying => "正在校验",
+                AgentUpdateStatus.Installing => "正在安装",
+                AgentUpdateStatus.Succeeded => "升级成功",
+                AgentUpdateStatus.Failed => "升级失败",
+                AgentUpdateStatus.UpToDate => "已是最新",
+                _ => "未知状态"
+            };
+        }
+
+        public string AgentId { get; }
+        public string TargetVersion { get; }
+        public string StatusDisplay { get; }
+        public string? ErrorMessage { get; }
+    }
+
+    private sealed class PrintAuditRowViewModel
+    {
+        public PrintAuditRowViewModel(PrintAuditRecordDto record)
+        {
+            CompletedAt = record.CompletedAt;
+            UserName = record.UserName;
+            DocumentName = record.DocumentName;
+            PrinterName = record.PrinterName;
+            CountedPages = record.CountedPages;
+            ColorModeDisplay = record.ColorMode switch
+            {
+                PrintColorMode.Color => "彩色",
+                PrintColorMode.Monochrome => "黑白",
+                _ => "未知"
+            };
+            StatusDisplay = record.Status switch
+            {
+                PrintAuditStatus.Completed => "已完成",
+                PrintAuditStatus.Failed => "失败",
+                PrintAuditStatus.Canceled => "已取消",
+                _ => "未知状态"
+            };
+        }
+
+        public DateTimeOffset CompletedAt { get; }
+        public string UserName { get; }
+        public string? DocumentName { get; }
+        public string PrinterName { get; }
+        public int CountedPages { get; }
+        public string ColorModeDisplay { get; }
+        public string StatusDisplay { get; }
     }
 
     private sealed class DeviceGroupViewModel : INotifyPropertyChanged

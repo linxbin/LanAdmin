@@ -22,16 +22,18 @@ public sealed class Worker : BackgroundService
     private readonly ILogger<Worker> _logger;
     private readonly AgentConfigurationResolver _configurationResolver;
     private readonly AgentUpdateManager _updateManager;
+    private readonly PrintAuditOutbox _printAuditOutbox;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly string _agentId;
     private int _shutdownThresholdDays;
     private int _updateInProgress;
 
-    public Worker(ILogger<Worker> logger)
+    public Worker(ILogger<Worker> logger, PrintAuditOutbox printAuditOutbox)
     {
         _logger = logger;
         _configurationResolver = new AgentConfigurationResolver(logger);
         _updateManager = new AgentUpdateManager(logger);
+        _printAuditOutbox = printAuditOutbox;
         _agentId = AgentIdentityStore.GetOrCreateAgentId();
         _shutdownThresholdDays = AgentNotifierStateStore.Load()?.ShutdownThresholdDays ?? ShutdownThresholdDefaults.DefaultDays;
     }
@@ -79,6 +81,7 @@ public sealed class Worker : BackgroundService
                 var registration = BuildRegistrationMessage(registrationSnapshot);
                 await SendAsync(socket, AgentMessageTypes.Register, registration, stoppingToken);
                 await ReportPendingUpdateCompletionAsync(socket, stoppingToken);
+                await SendPendingPrintAuditsAsync(socket, stoppingToken);
 
                 while (socket.State == WebSocketState.Open && !stoppingToken.IsCancellationRequested && !receiveTask.IsCompleted)
                 {
@@ -87,6 +90,7 @@ public sealed class Worker : BackgroundService
                     NotifierProcessManager.EnsureRunning(_logger);
                     var heartbeat = BuildHeartbeatMessage(heartbeatSnapshot);
                     await SendAsync(socket, AgentMessageTypes.Heartbeat, heartbeat, stoppingToken);
+                    await SendPendingPrintAuditsAsync(socket, stoppingToken);
                     await Task.Delay(TimeSpan.FromSeconds(runtimeState.HeartbeatSeconds), stoppingToken);
                 }
 
@@ -203,6 +207,17 @@ public sealed class Worker : BackgroundService
 
                         break;
                     }
+                    case ServerMessageTypes.PrintAuditAck:
+                    {
+                        var ack = envelope.Payload.Deserialize<PrintAuditAckMessage>(AgentJson.Options);
+                        if (ack is not null &&
+                            string.Equals(ack.AgentId, _agentId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _printAuditOutbox.Acknowledge(ack.AcceptedAuditIds);
+                        }
+
+                        break;
+                    }
                 }
             }
             catch (JsonException ex)
@@ -241,6 +256,21 @@ public sealed class Worker : BackgroundService
 
         await SendAsync(socket, AgentMessageTypes.UpdateStatus, completion, cancellationToken);
         _updateManager.MarkCompletionReported();
+    }
+
+    private async Task SendPendingPrintAuditsAsync(ClientWebSocket socket, CancellationToken cancellationToken)
+    {
+        var records = _printAuditOutbox.GetBatch(50);
+        if (records.Count == 0)
+        {
+            return;
+        }
+
+        var batch = new PrintAuditBatchMessage(
+            Guid.NewGuid().ToString("N"),
+            _agentId,
+            records);
+        await SendAsync(socket, AgentMessageTypes.PrintAuditBatch, batch, cancellationToken);
     }
 
     private static async Task<string?> ReceiveMessageAsync(ClientWebSocket socket, CancellationToken cancellationToken)

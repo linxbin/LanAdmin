@@ -72,6 +72,14 @@ public sealed class AgentConnectionRegistry
         return SendEnvelopeAsync(agentId, ServerMessageTypes.Configuration, payload, cancellationToken);
     }
 
+    public Task<bool> SendPrintAuditAckAsync(
+        string agentId,
+        PrintAuditAckMessage payload,
+        CancellationToken cancellationToken)
+    {
+        return SendEnvelopeAsync(agentId, ServerMessageTypes.PrintAuditAck, payload, cancellationToken);
+    }
+
     private async Task<bool> SendEnvelopeAsync<T>(
         string agentId,
         string type,

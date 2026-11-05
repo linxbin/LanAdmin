@@ -23,4 +23,7 @@ public interface IDeviceRepository
     Task AddDeviceEventAsync(string agentId, DeviceEventType eventType, string message, CancellationToken cancellationToken);
     Task<bool> DeleteDeviceAsync(string agentId, CancellationToken cancellationToken);
     Task<int> MarkOfflineDevicesAsync(DateTimeOffset threshold, CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> AddPrintAuditRecordsAsync(IReadOnlyList<PrintAuditRecordDto> records, CancellationToken cancellationToken);
+    Task<PrintAuditSummaryDto> GetPrintAuditSummaryAsync(DateTimeOffset from, DateTimeOffset to, string? agentId, string? userName, CancellationToken cancellationToken);
+    Task<IReadOnlyList<PrintAuditRecordDto>> GetPrintAuditRecordsAsync(DateTimeOffset from, DateTimeOffset to, string? agentId, string? userName, int limit, CancellationToken cancellationToken);
 }

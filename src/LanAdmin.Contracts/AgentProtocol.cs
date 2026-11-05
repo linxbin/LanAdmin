@@ -7,6 +7,7 @@ public static class AgentMessageTypes
     public const string Register = "register";
     public const string Heartbeat = "heartbeat";
     public const string UpdateStatus = "updateStatus";
+    public const string PrintAuditBatch = "printAuditBatch";
 }
 
 public static class ServerMessageTypes
@@ -14,6 +15,7 @@ public static class ServerMessageTypes
     public const string Configuration = "configuration";
     public const string ManualShutdownReminder = "manualShutdownReminder";
     public const string AgentUpdate = "agentUpdate";
+    public const string PrintAuditAck = "printAuditAck";
 }
 
 public sealed record AgentEnvelope(string Type, JsonElement Payload);
