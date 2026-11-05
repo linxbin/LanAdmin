@@ -270,6 +270,45 @@
                     </GroupBox>
 
                     <GroupBox Margin="0,0,0,12"
+                              Header="Agent 升级">
+                        <StackPanel Margin="8">
+                            <TextBlock x:Name="LatestAgentUpdateTextBlock"
+                                       Margin="0,0,0,8"
+                                       Foreground="#4B5563"
+                                       Text="尚未发布升级包" />
+
+                            <TextBlock Margin="0,0,0,4" Text="发布版本" />
+                            <TextBox x:Name="AgentUpdateVersionTextBox"
+                                     Margin="0,0,0,8"
+                                     Text="1.1.0" />
+
+                            <StackPanel Margin="0,0,0,8" Orientation="Horizontal">
+                                <Button Width="120"
+                                        Margin="0,0,8,0"
+                                        Click="UploadAgentUpdateButton_Click"
+                                        Content="上传升级包" />
+                                <Button Width="150"
+                                        Click="RequestAgentUpdateButton_Click"
+                                        Content="推送到选中设备" />
+                            </StackPanel>
+
+                            <TextBlock Margin="0,0,0,6" Text="最近升级任务" />
+                            <DataGrid x:Name="AgentUpdateStatusDataGrid"
+                                      Height="150"
+                                      AutoGenerateColumns="False"
+                                      IsReadOnly="True"
+                                      HeadersVisibility="Column">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Binding="{Binding AgentId}" Header="Agent ID" Width="110" />
+                                    <DataGridTextColumn Binding="{Binding TargetVersion}" Header="版本" Width="70" />
+                                    <DataGridTextColumn Binding="{Binding Status}" Header="状态" Width="80" />
+                                    <DataGridTextColumn Binding="{Binding ErrorMessage}" Header="错误" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </GroupBox>
+
+                    <GroupBox Margin="0,0,0,12"
                               Header="弹窗样式">
                         <StackPanel Margin="8">
                             <TextBlock Margin="0,0,0,6" Text="标题" />

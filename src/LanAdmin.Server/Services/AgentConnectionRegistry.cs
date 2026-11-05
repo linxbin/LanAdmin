@@ -48,18 +48,43 @@ public sealed class AgentConnectionRegistry
 
     public async Task<bool> SendManualShutdownReminderAsync(string agentId, CancellationToken cancellationToken)
     {
+        var payload = new ManualShutdownReminderMessage(
+            agentId,
+            Guid.NewGuid().ToString("N"),
+            DateTimeOffset.UtcNow);
+
+        return await SendEnvelopeAsync(agentId, ServerMessageTypes.ManualShutdownReminder, payload, cancellationToken);
+    }
+
+    public Task<bool> SendAgentUpdateAsync(
+        string agentId,
+        AgentUpdateCommandMessage payload,
+        CancellationToken cancellationToken)
+    {
+        return SendEnvelopeAsync(agentId, ServerMessageTypes.AgentUpdate, payload, cancellationToken);
+    }
+
+    public Task<bool> SendConfigurationAsync(
+        string agentId,
+        AgentConfigurationMessage payload,
+        CancellationToken cancellationToken)
+    {
+        return SendEnvelopeAsync(agentId, ServerMessageTypes.Configuration, payload, cancellationToken);
+    }
+
+    private async Task<bool> SendEnvelopeAsync<T>(
+        string agentId,
+        string type,
+        T payload,
+        CancellationToken cancellationToken)
+    {
         if (!_connections.TryGetValue(agentId, out var connection) || connection.Socket.State != WebSocketState.Open)
         {
             _connections.TryRemove(agentId, out _);
             return false;
         }
 
-        var payload = new ManualShutdownReminderMessage(
-            agentId,
-            Guid.NewGuid().ToString("N"),
-            DateTimeOffset.UtcNow);
-
-        var envelope = new { type = ServerMessageTypes.ManualShutdownReminder, payload };
+        var envelope = new { type, payload };
         var json = JsonSerializer.Serialize(envelope, JsonDefaults.Options);
         var bytes = Encoding.UTF8.GetBytes(json);
 

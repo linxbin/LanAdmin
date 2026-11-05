@@ -6,6 +6,7 @@ param(
     [string]$LogPath,
     [string]$LogLevel,
     [string]$RuntimeIdentifier,
+    [string]$Version = "1.1.0",
     [switch]$SelfContained
 )
 
@@ -27,7 +28,8 @@ $publishArguments = @(
     "publish",
     $project,
     "-c", $Configuration,
-    "-o", $outputPath
+    "-o", $outputPath,
+    "-p:Version=$Version"
 )
 
 if ($RuntimeIdentifier) {

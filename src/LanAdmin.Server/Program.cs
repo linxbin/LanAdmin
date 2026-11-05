@@ -26,6 +26,7 @@ builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection("Agent
 builder.Services.Configure<BootstrapOptions>(builder.Configuration.GetSection("Bootstrap"));
 builder.Services.AddSingleton<IDeviceRepository, SqliteDeviceRepository>();
 builder.Services.AddSingleton<AgentConnectionRegistry>();
+builder.Services.AddSingleton<AgentUpdateService>();
 builder.Services.AddHostedService<OfflineDeviceMonitor>();
 
 var app = builder.Build();
@@ -42,6 +43,88 @@ app.MapGet("/api/reminder-style", async (IDeviceRepository repository, Cancellat
 {
     var style = await repository.GetReminderStyleAsync(cancellationToken);
     return Results.Ok(style);
+});
+
+app.MapGet("/api/agent-updates/latest", async (AgentUpdateService updates, CancellationToken cancellationToken) =>
+{
+    var release = await updates.GetLatestAsync(cancellationToken);
+    return release is null ? Results.NotFound() : Results.Ok(release);
+});
+
+app.MapPost("/api/agent-updates/package", async (
+    string? version,
+    HttpRequest request,
+    AgentUpdateService updates,
+    CancellationToken cancellationToken) =>
+{
+    var requestSizeFeature = request.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+    if (requestSizeFeature is { IsReadOnly: false })
+    {
+        requestSizeFeature.MaxRequestBodySize = 500L * 1024 * 1024;
+    }
+
+    if (string.IsNullOrWhiteSpace(version))
+    {
+        return Results.BadRequest("Agent version is required.");
+    }
+
+    try
+    {
+        var release = await updates.PublishAsync(request.Body, version.Trim(), cancellationToken);
+        return Results.Ok(release);
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or IOException)
+    {
+        return Results.BadRequest(ex.Message);
+    }
+});
+
+app.MapGet("/api/agent-updates/package/{version}", async (
+    string version,
+    AgentUpdateService updates,
+    CancellationToken cancellationToken) =>
+{
+    var path = await updates.GetPackagePathAsync(version, cancellationToken);
+    return path is null
+        ? Results.NotFound()
+        : Results.File(path, "application/octet-stream", Path.GetFileName(path), enableRangeProcessing: true);
+});
+
+app.MapGet("/api/agent-updates/status", async (AgentUpdateService updates, CancellationToken cancellationToken) =>
+{
+    return Results.Ok(await updates.GetAssignmentsAsync(cancellationToken));
+});
+
+app.MapPost("/api/devices/request-agent-update-batch", async (
+    BatchRequestAgentUpdateRequest request,
+    AgentUpdateService updates,
+    AgentConnectionRegistry connections,
+    CancellationToken cancellationToken) =>
+{
+    if (request.AgentIds is null || request.AgentIds.Count == 0)
+    {
+        return Results.BadRequest("At least one device must be selected.");
+    }
+
+    try
+    {
+        var commands = await updates.RequestUpdatesAsync(request.AgentIds, cancellationToken);
+        var onlineNotificationCount = 0;
+        foreach (var command in commands)
+        {
+            if (await connections.SendAgentUpdateAsync(command.AgentId, command, cancellationToken))
+            {
+                onlineNotificationCount++;
+            }
+        }
+
+        var version = commands.FirstOrDefault()?.Release.Version ?? "";
+        return Results.Ok(new BatchRequestAgentUpdateResult(commands.Count, onlineNotificationCount, version));
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.BadRequest(ex.Message);
+    }
 });
 
 app.MapPut("/api/reminder-style", async (ReminderStyleDto request, IDeviceRepository repository, CancellationToken cancellationToken) =>
@@ -302,6 +385,7 @@ app.Map("/ws/agent", async context =>
     using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
     var repository = context.RequestServices.GetRequiredService<IDeviceRepository>();
     var connections = context.RequestServices.GetRequiredService<AgentConnectionRegistry>();
+    var updates = context.RequestServices.GetRequiredService<AgentUpdateService>();
     var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AgentSocket");
 
     var buffer = new byte[16 * 1024];
@@ -335,7 +419,8 @@ app.Map("/ws/agent", async context =>
                             connectedAgentId = message.AgentId;
                             connections.Bind(message.AgentId, webSocket);
                             await repository.UpsertRegistrationAsync(message, context.RequestAborted);
-                            await SendAgentConfigurationAsync(webSocket, repository, message.AgentId, context.RequestAborted);
+                            await SendAgentConfigurationAsync(connections, repository, message.AgentId, context.RequestAborted);
+                            await SendPendingAgentUpdateAsync(updates, connections, message.AgentId, context.RequestAborted);
                         }
 
                         break;
@@ -348,7 +433,19 @@ app.Map("/ws/agent", async context =>
                             connectedAgentId ??= message.AgentId;
                             connections.Bind(message.AgentId, webSocket);
                             await repository.RecordHeartbeatAsync(message, context.RequestAborted);
-                            await SendAgentConfigurationAsync(webSocket, repository, message.AgentId, context.RequestAborted);
+                            await SendAgentConfigurationAsync(connections, repository, message.AgentId, context.RequestAborted);
+                            await SendPendingAgentUpdateAsync(updates, connections, message.AgentId, context.RequestAborted);
+                        }
+
+                        break;
+                    }
+                    case AgentMessageTypes.UpdateStatus:
+                    {
+                        var message = envelope.Payload.Deserialize<AgentUpdateStatusMessage>(JsonDefaults.Options);
+                        if (message is not null)
+                        {
+                            connectedAgentId ??= message.AgentId;
+                            await updates.ReportStatusAsync(message, context.RequestAborted);
                         }
 
                         break;
@@ -404,10 +501,14 @@ static bool TryValidateShutdownThresholdDays(int shutdownThresholdDays, out stri
     return true;
 }
 
-static async Task SendAgentConfigurationAsync(WebSocket webSocket, IDeviceRepository repository, string agentId, CancellationToken cancellationToken)
+static async Task SendAgentConfigurationAsync(
+    AgentConnectionRegistry connections,
+    IDeviceRepository repository,
+    string agentId,
+    CancellationToken cancellationToken)
 {
     var shutdownThresholdDays = await repository.GetShutdownThresholdDaysAsync(agentId, cancellationToken);
-    if (shutdownThresholdDays is null || webSocket.State != WebSocketState.Open)
+    if (shutdownThresholdDays is null)
     {
         return;
     }
@@ -419,15 +520,20 @@ static async Task SendAgentConfigurationAsync(WebSocket webSocket, IDeviceReposi
         DateTimeOffset.UtcNow,
         reminderStyle);
 
-    await SendSocketEnvelopeAsync(webSocket, ServerMessageTypes.Configuration, payload, cancellationToken);
+    await connections.SendConfigurationAsync(agentId, payload, cancellationToken);
 }
 
-static async Task SendSocketEnvelopeAsync<T>(WebSocket webSocket, string type, T payload, CancellationToken cancellationToken)
+static async Task SendPendingAgentUpdateAsync(
+    AgentUpdateService updates,
+    AgentConnectionRegistry connections,
+    string agentId,
+    CancellationToken cancellationToken)
 {
-    var envelope = new { type, payload };
-    var json = JsonSerializer.Serialize(envelope, JsonDefaults.Options);
-    var bytes = Encoding.UTF8.GetBytes(json);
-    await webSocket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
+    var command = await updates.GetPendingCommandAsync(agentId, cancellationToken);
+    if (command is not null)
+    {
+        await connections.SendAgentUpdateAsync(agentId, command, cancellationToken);
+    }
 }
 
 static async Task<string?> ReceiveMessageAsync(WebSocket webSocket, byte[] buffer, CancellationToken cancellationToken)

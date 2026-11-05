@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.IO;
@@ -108,6 +109,52 @@ public sealed class ServerApiClient
     {
         using var response = await _httpClient.DeleteAsync($"/api/devices/{Uri.EscapeDataString(agentId)}");
         response.EnsureSuccessStatusCode();
+    }
+
+    public async Task<AgentUpdateReleaseDto?> GetLatestAgentUpdateAsync()
+    {
+        using var response = await _httpClient.GetAsync("/api/agent-updates/latest");
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        response.EnsureSuccessStatusCode();
+        await using var stream = await response.Content.ReadAsStreamAsync();
+        return await JsonSerializer.DeserializeAsync<AgentUpdateReleaseDto>(stream, _jsonOptions);
+    }
+
+    public Task<IReadOnlyList<AgentUpdateAssignmentDto>> GetAgentUpdateStatusesAsync()
+    {
+        return GetAsync<AgentUpdateAssignmentDto>("/api/agent-updates/status");
+    }
+
+    public async Task<AgentUpdateReleaseDto> UploadAgentUpdatePackageAsync(string path, string version)
+    {
+        await using var stream = File.OpenRead(path);
+        using var content = new StreamContent(stream);
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        using var response = await _httpClient.PostAsync(
+            $"/api/agent-updates/package?version={Uri.EscapeDataString(version)}",
+            content);
+        response.EnsureSuccessStatusCode();
+
+        await using var responseStream = await response.Content.ReadAsStreamAsync();
+        return await JsonSerializer.DeserializeAsync<AgentUpdateReleaseDto>(responseStream, _jsonOptions)
+               ?? throw new InvalidOperationException("Server did not return the published agent release.");
+    }
+
+    public async Task<BatchRequestAgentUpdateResult> RequestAgentUpdateAsync(IReadOnlyList<string> agentIds)
+    {
+        var payload = JsonSerializer.Serialize(new BatchRequestAgentUpdateRequest(agentIds), _jsonOptions);
+        using var response = await _httpClient.PostAsync(
+            "/api/devices/request-agent-update-batch",
+            new StringContent(payload, Encoding.UTF8, "application/json"));
+        response.EnsureSuccessStatusCode();
+
+        await using var stream = await response.Content.ReadAsStreamAsync();
+        return await JsonSerializer.DeserializeAsync<BatchRequestAgentUpdateResult>(stream, _jsonOptions)
+               ?? new BatchRequestAgentUpdateResult(agentIds.Count, 0, "");
     }
 
     public async Task<ReminderStyleDto> GetReminderStyleAsync()

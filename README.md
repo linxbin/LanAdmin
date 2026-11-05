@@ -14,6 +14,7 @@
 - **关机阈值管理** — 可按设备配置运行天数阈值（默认 7 天，范围 1–3650 天）
 - **自动关机提醒** — 设备运行时间超过阈值时，自动弹窗提醒用户关机（每天一次）
 - **手动关机提醒** — 管理员可向选中设备即时推送关机提醒弹窗
+- **Agent 远程升级** — 管理端发布升级包并批量推送，离线设备上线后继续执行，支持下载校验和状态回报
 - **设备搜索** — 按主机名或 Agent ID 搜索设备
 
 ## 系统架构
@@ -112,6 +113,22 @@ dotnet build LanAdmin.sln
 
 5. **打开 LanAdmin Console** 即可开始管理设备
 
+### Agent 远程升级
+
+1. 使用统一版本号构建新版 Agent 安装包：
+
+   ```powershell
+   .\scripts\build-inno-agent.ps1 `
+     -Version "1.2.0" `
+     -ServerBaseUrl "http://192.168.1.10:5000"
+   ```
+
+2. 在 Console 的“Agent 升级”区域填写版本并上传 `artifacts\installer\LanAgentSetup.exe`。
+3. 在设备列表中勾选目标设备，点击“推送到选中设备”。
+4. Agent 会下载并校验 SHA-256，静默安装后重启服务并回报执行状态。
+
+升级任务由 Server 持久化，离线终端重新连接后也会收到任务。升级安装会保留终端现有的 `appsettings.json`。
+
 > 构建产物为 `win-x64` 自包含发布，目标机器无需安装 .NET 运行时。
 
 ## API 端点
@@ -125,6 +142,11 @@ dotnet build LanAdmin.sln
 | POST | `/api/devices/{id}/shutdown-threshold` | 设置关机阈值 |
 | POST | `/api/devices/shutdown-threshold-batch` | 批量设置关机阈值 |
 | POST | `/api/devices/prompt-shutdown-reminder-batch` | 手动发送关机提醒 |
+| POST | `/api/devices/request-agent-update-batch` | 批量下发 Agent 升级任务 |
+| GET | `/api/agent-updates/latest` | 查询当前发布的 Agent 版本 |
+| POST | `/api/agent-updates/package?version={version}` | 上传 Agent 安装包 |
+| GET | `/api/agent-updates/package/{version}` | 下载 Agent 安装包 |
+| GET | `/api/agent-updates/status` | 查询设备升级状态 |
 | GET | `/api/events` | 查询事件日志 |
 | GET | `/api/groups` | 查询分组列表 |
 | POST | `/api/groups` | 创建分组 |

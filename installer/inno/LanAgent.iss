@@ -1,5 +1,7 @@
 #define MyAppName "LanAdmin Agent"
-#define MyAppVersion "0.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.1.0"
+#endif
 #define MyAppPublisher "LanAdmin"
 #define AgentServiceName "LanAgent"
 
@@ -29,7 +31,8 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "..\..\artifacts\agent\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "..\..\artifacts\agent\*"; DestDir: "{app}"; Excludes: "appsettings.json"; Flags: recursesubdirs ignoreversion
+Source: "..\..\artifacts\agent\appsettings.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "..\..\artifacts\setup-worker\LanAdmin.SetupWorker.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\..\artifacts\setup-worker\LanAdmin.SetupWorker.exe"; DestName: "LanAdmin.SetupWorker.bootstrap.exe"; Flags: dontcopy
 

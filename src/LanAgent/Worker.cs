@@ -2,7 +2,6 @@ using System.Net.Http.Json;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Net.WebSockets;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using LanAdmin.Contracts;
@@ -22,13 +21,17 @@ public sealed class Worker : BackgroundService
 
     private readonly ILogger<Worker> _logger;
     private readonly AgentConfigurationResolver _configurationResolver;
+    private readonly AgentUpdateManager _updateManager;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly string _agentId;
     private int _shutdownThresholdDays;
+    private int _updateInProgress;
 
     public Worker(ILogger<Worker> logger)
     {
         _logger = logger;
         _configurationResolver = new AgentConfigurationResolver(logger);
+        _updateManager = new AgentUpdateManager(logger);
         _agentId = AgentIdentityStore.GetOrCreateAgentId();
         _shutdownThresholdDays = AgentNotifierStateStore.Load()?.ShutdownThresholdDays ?? ShutdownThresholdDefaults.DefaultDays;
     }
@@ -75,6 +78,7 @@ public sealed class Worker : BackgroundService
                 NotifierProcessManager.EnsureRunning(_logger);
                 var registration = BuildRegistrationMessage(registrationSnapshot);
                 await SendAsync(socket, AgentMessageTypes.Register, registration, stoppingToken);
+                await ReportPendingUpdateCompletionAsync(socket, stoppingToken);
 
                 while (socket.State == WebSocketState.Open && !stoppingToken.IsCancellationRequested && !receiveTask.IsCompleted)
                 {
@@ -174,6 +178,31 @@ public sealed class Worker : BackgroundService
                         TriggerManualShutdownReminder(reminder);
                         break;
                     }
+                    case ServerMessageTypes.AgentUpdate:
+                    {
+                        var command = envelope.Payload.Deserialize<AgentUpdateCommandMessage>(AgentJson.Options);
+                        if (command is null ||
+                            !string.Equals(command.AgentId, _agentId, StringComparison.OrdinalIgnoreCase) ||
+                            Interlocked.CompareExchange(ref _updateInProgress, 1, 0) != 0)
+                        {
+                            break;
+                        }
+
+                        try
+                        {
+                            await _updateManager.ExecuteAsync(
+                                command,
+                                serverBaseUrl,
+                                (status, token) => SendAsync(socket, AgentMessageTypes.UpdateStatus, status, token),
+                                cancellationToken);
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _updateInProgress, 0);
+                        }
+
+                        break;
+                    }
                 }
             }
             catch (JsonException ex)
@@ -183,12 +212,35 @@ public sealed class Worker : BackgroundService
         }
     }
 
-    private static async Task SendAsync<T>(ClientWebSocket socket, string type, T payload, CancellationToken cancellationToken)
+    private async Task SendAsync<T>(ClientWebSocket socket, string type, T payload, CancellationToken cancellationToken)
     {
         var envelope = new { type, payload };
-        var json = JsonSerializer.Serialize(envelope);
+        var json = JsonSerializer.Serialize(envelope, AgentJson.Options);
         var bytes = Encoding.UTF8.GetBytes(json);
-        await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
+        await _sendLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (socket.State == WebSocketState.Open)
+            {
+                await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
+            }
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    private async Task ReportPendingUpdateCompletionAsync(ClientWebSocket socket, CancellationToken cancellationToken)
+    {
+        var completion = _updateManager.CreateCompletionReport(_agentId);
+        if (completion is null)
+        {
+            return;
+        }
+
+        await SendAsync(socket, AgentMessageTypes.UpdateStatus, completion, cancellationToken);
+        _updateManager.MarkCompletionReported();
     }
 
     private static async Task<string?> ReceiveMessageAsync(ClientWebSocket socket, CancellationToken cancellationToken)
@@ -421,7 +473,7 @@ internal sealed record DeviceSnapshot(
             networkIdentity.MacAddress,
             Environment.UserName,
             Environment.OSVersion.VersionString,
-            Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "1.0.0",
+            AgentVersionInfo.Current,
             (long)TimeSpan.FromMilliseconds(Environment.TickCount64).TotalSeconds);
     }
 

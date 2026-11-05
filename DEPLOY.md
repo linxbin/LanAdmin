@@ -67,6 +67,7 @@ Build the agent installer:
 
 ```powershell
 .\scripts\build-inno-agent.ps1 `
+  -Version "1.1.0" `
   -ServerBaseUrl "http://192.168.1.10:5000"
 ```
 
@@ -142,6 +143,23 @@ At runtime, `LanAgent` does this:
 4. sends `register` and periodic `heartbeat` messages
 
 There is no UDP broadcast discovery and no runtime address cache file.
+
+## Remote Agent Upgrade
+
+Remote upgrade uses the same `LanAgentSetup.exe` installer as a normal installation.
+
+1. Build a package with a version greater than the version reported by existing agents.
+2. Open `LanAdmin.Console` and upload the installer in the `Agent Upgrade` section.
+3. Select one or more devices and request the update.
+4. Online agents start immediately. Offline agents retain a pending task and start after reconnecting.
+5. The agent downloads the package under `%ProgramData%\LanAdmin\Agent\updates`, verifies its SHA-256, and starts the installer silently.
+6. The installer stops and replaces the service files while preserving the existing Agent `appsettings.json`.
+7. After restart, the new Agent reports `Succeeded` or `Failed` to the server.
+
+Server-side release metadata, packages, and assignment state are stored under `server\agent-updates`.
+The upload endpoint accepts packages up to 500 MB.
+
+The current implementation verifies transport size and SHA-256 integrity. Before exposing LanAdmin outside a trusted LAN, add API authentication, HTTPS, and Authenticode or another package-signature verification mechanism.
 
 ### Agent Silent Install
 

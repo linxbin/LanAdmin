@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<DeviceGroupViewModel> _deviceGroups = new();
     private readonly ObservableCollection<DeviceEventDto> _events = new();
     private readonly ObservableCollection<DeviceGroupDto> _groups = new();
+    private readonly ObservableCollection<AgentUpdateAssignmentDto> _agentUpdateAssignments = new();
     private readonly DispatcherTimer _refreshTimer;
     private readonly Dictionary<string, bool> _groupExpansionStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _checkedAgentIds = new(StringComparer.OrdinalIgnoreCase);
@@ -44,6 +45,7 @@ public partial class MainWindow : Window
         EventsDataGrid.ItemsSource = _events;
         GroupsComboBox.ItemsSource = _groups;
         ManageGroupsListBox.ItemsSource = _groups;
+        AgentUpdateStatusDataGrid.ItemsSource = _agentUpdateAssignments;
 
         _refreshTimer = new DispatcherTimer
         {
@@ -91,6 +93,7 @@ public partial class MainWindow : Window
             _isRefreshingDeviceGroups = false;
             UpdateSelectedDeviceDisplay();
             await RefreshEventsAsync();
+            await RefreshAgentUpdateStateAsync();
 
             StatusTextBlock.Text = $"上次刷新 {DateTime.Now:HH:mm:ss}";
         }
@@ -507,6 +510,91 @@ public partial class MainWindow : Window
     private List<DeviceDto> GetDevicesForManualReminderOperation()
     {
         return GetDevicesForThresholdOperation();
+    }
+
+    private async Task RefreshAgentUpdateStateAsync()
+    {
+        var release = await _apiClient.GetLatestAgentUpdateAsync();
+        LatestAgentUpdateTextBlock.Text = release is null
+            ? "尚未发布升级包"
+            : $"当前发布版本: {release.Version} | {release.SizeBytes / 1024d / 1024d:F1} MB | SHA-256: {release.Sha256[..Math.Min(12, release.Sha256.Length)]}...";
+
+        var assignments = await _apiClient.GetAgentUpdateStatusesAsync();
+        ReplaceItems(_agentUpdateAssignments, assignments.Take(100));
+    }
+
+    private async void UploadAgentUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        var version = AgentUpdateVersionTextBox.Text.Trim();
+        if (!Version.TryParse(version, out _))
+        {
+            MessageBox.Show(this, "请输入有效版本号，例如 1.1.0。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Filter = "LanAgent 安装包|*.exe|所有文件|*.*",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var release = await _apiClient.UploadAgentUpdatePackageAsync(dialog.FileName, version);
+            await RefreshAgentUpdateStateAsync();
+            MessageBox.Show(
+                this,
+                $"Agent {release.Version} 升级包已发布。",
+                "发布成功",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "发布升级包失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void RequestAgentUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        var devices = GetDevicesForThresholdOperation();
+        if (devices.Count == 0)
+        {
+            MessageBox.Show(this, "请先勾选设备，或单击选中一台设备。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var confirmation = MessageBox.Show(
+            this,
+            $"确认向 {devices.Count} 台设备下发 Agent 升级任务吗？升级过程中 Agent 服务会短暂离线。",
+            "确认推送升级",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirmation != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await _apiClient.RequestAgentUpdateAsync(devices.Select(device => device.AgentId).ToList());
+            await RefreshAgentUpdateStateAsync();
+            MessageBox.Show(
+                this,
+                $"已创建 {result.RequestedCount} 个 {result.Version} 升级任务，其中 {result.OnlineNotificationCount} 台设备已在线收到通知；离线设备会在上线后执行。",
+                "升级任务已下发",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "推送升级失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private static bool TryGetValidatedGroupName(string rawText, out string? validatedName)
