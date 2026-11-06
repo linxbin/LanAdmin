@@ -161,26 +161,50 @@ public sealed class ServerApiClient
         DateTimeOffset from,
         DateTimeOffset to,
         string? agentId = null,
-        string? userName = null)
+        string? userName = null,
+        string? ipAddress = null,
+        string? hostName = null,
+        string? documentName = null,
+        string? printerName = null,
+        PrintColorMode? colorMode = null,
+        string? duplexMode = null,
+        PrintAuditStatus? status = null)
     {
-        var path = BuildPrintAuditPath("/api/print-audits/summary", from, to, agentId, userName, null);
+        var path = BuildPrintAuditPath(
+            "/api/print-audits/summary", from, to, agentId, userName, ipAddress,
+            hostName, documentName, printerName, colorMode, duplexMode, status, null, null);
         using var response = await _httpClient.GetAsync(path);
         response.EnsureSuccessStatusCode();
 
         await using var stream = await response.Content.ReadAsStreamAsync();
         return await JsonSerializer.DeserializeAsync<PrintAuditSummaryDto>(stream, _jsonOptions)
-               ?? new PrintAuditSummaryDto(0, 0, 0, 0, 0);
+               ?? new PrintAuditSummaryDto(0, 0, 0, 0, 0, 0);
     }
 
-    public async Task<IReadOnlyList<PrintAuditRecordDto>> GetPrintAuditsAsync(
+    public async Task<PrintAuditPageDto> GetPrintAuditsAsync(
         DateTimeOffset from,
         DateTimeOffset to,
         string? agentId = null,
         string? userName = null,
-        int limit = 200)
+        int page = 1,
+        int pageSize = 100,
+        string? ipAddress = null,
+        string? hostName = null,
+        string? documentName = null,
+        string? printerName = null,
+        PrintColorMode? colorMode = null,
+        string? duplexMode = null,
+        PrintAuditStatus? status = null)
     {
-        var path = BuildPrintAuditPath("/api/print-audits", from, to, agentId, userName, limit);
-        return await GetAsync<PrintAuditRecordDto>(path);
+        var path = BuildPrintAuditPath(
+            "/api/print-audits", from, to, agentId, userName, ipAddress,
+            hostName, documentName, printerName, colorMode, duplexMode, status, page, pageSize);
+        using var response = await _httpClient.GetAsync(path);
+        response.EnsureSuccessStatusCode();
+
+        await using var stream = await response.Content.ReadAsStreamAsync();
+        return await JsonSerializer.DeserializeAsync<PrintAuditPageDto>(stream, _jsonOptions)
+               ?? new PrintAuditPageDto([], 0, page, pageSize);
     }
 
     public async Task<ReminderStyleDto> GetReminderStyleAsync()
@@ -233,7 +257,15 @@ public sealed class ServerApiClient
         DateTimeOffset to,
         string? agentId,
         string? userName,
-        int? limit)
+        string? ipAddress,
+        string? hostName,
+        string? documentName,
+        string? printerName,
+        PrintColorMode? colorMode,
+        string? duplexMode,
+        PrintAuditStatus? status,
+        int? page,
+        int? pageSize)
     {
         var values = new List<string>
         {
@@ -251,9 +283,49 @@ public sealed class ServerApiClient
             values.Add($"userName={Uri.EscapeDataString(userName.Trim())}");
         }
 
-        if (limit.HasValue)
+        if (!string.IsNullOrWhiteSpace(ipAddress))
         {
-            values.Add($"limit={limit.Value}");
+            values.Add($"ipAddress={Uri.EscapeDataString(ipAddress.Trim())}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(hostName))
+        {
+            values.Add($"hostName={Uri.EscapeDataString(hostName.Trim())}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(documentName))
+        {
+            values.Add($"documentName={Uri.EscapeDataString(documentName.Trim())}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(printerName))
+        {
+            values.Add($"printerName={Uri.EscapeDataString(printerName.Trim())}");
+        }
+
+        if (colorMode.HasValue)
+        {
+            values.Add($"colorMode={Uri.EscapeDataString(colorMode.Value.ToString())}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(duplexMode))
+        {
+            values.Add($"duplexMode={Uri.EscapeDataString(duplexMode.Trim())}");
+        }
+
+        if (status.HasValue)
+        {
+            values.Add($"status={Uri.EscapeDataString(status.Value.ToString())}");
+        }
+
+        if (page.HasValue)
+        {
+            values.Add($"page={page.Value}");
+        }
+
+        if (pageSize.HasValue)
+        {
+            values.Add($"pageSize={pageSize.Value}");
         }
 
         return $"{basePath}?{string.Join("&", values)}";

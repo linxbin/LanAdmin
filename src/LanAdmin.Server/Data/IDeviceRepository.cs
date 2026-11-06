@@ -24,6 +24,6 @@ public interface IDeviceRepository
     Task<bool> DeleteDeviceAsync(string agentId, CancellationToken cancellationToken);
     Task<int> MarkOfflineDevicesAsync(DateTimeOffset threshold, CancellationToken cancellationToken);
     Task<IReadOnlyList<string>> AddPrintAuditRecordsAsync(IReadOnlyList<PrintAuditRecordDto> records, CancellationToken cancellationToken);
-    Task<PrintAuditSummaryDto> GetPrintAuditSummaryAsync(DateTimeOffset from, DateTimeOffset to, string? agentId, string? userName, CancellationToken cancellationToken);
-    Task<IReadOnlyList<PrintAuditRecordDto>> GetPrintAuditRecordsAsync(DateTimeOffset from, DateTimeOffset to, string? agentId, string? userName, int limit, CancellationToken cancellationToken);
+    Task<PrintAuditSummaryDto> GetPrintAuditSummaryAsync(DateTimeOffset from, DateTimeOffset to, string? agentId, string? userName, string? ipAddress, string? hostName, string? documentName, string? printerName, PrintColorMode? colorMode, string? duplexMode, PrintAuditStatus? status, CancellationToken cancellationToken);
+    Task<PrintAuditPageDto> GetPrintAuditRecordsAsync(DateTimeOffset from, DateTimeOffset to, string? agentId, string? userName, string? ipAddress, string? hostName, string? documentName, string? printerName, PrintColorMode? colorMode, string? duplexMode, PrintAuditStatus? status, int page, int pageSize, CancellationToken cancellationToken);
 }

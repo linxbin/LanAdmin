@@ -311,10 +311,109 @@
                     <GroupBox Margin="0,0,0,12"
                               Header="打印审计">
                         <StackPanel Margin="8">
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                    <TextBlock Margin="0,0,0,4" Text="开始日期" />
+                                    <DatePicker x:Name="PrintAuditFromDatePicker" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                    <TextBlock Margin="0,0,0,4" Text="结束日期" />
+                                    <DatePicker x:Name="PrintAuditToDatePicker" />
+                                </StackPanel>
+                            </Grid>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                    <TextBlock Margin="0,0,0,4" Text="IP（精确）" />
+                                    <TextBox x:Name="PrintAuditIpTextBox" VerticalContentAlignment="Center" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                    <TextBlock Margin="0,0,0,4" Text="主机名" />
+                                    <TextBox x:Name="PrintAuditHostNameTextBox" VerticalContentAlignment="Center" />
+                                </StackPanel>
+                            </Grid>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                    <TextBlock Margin="0,0,0,4" Text="用户" />
+                                    <TextBox x:Name="PrintAuditUserNameTextBox" VerticalContentAlignment="Center" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                    <TextBlock Margin="0,0,0,4" Text="文档" />
+                                    <TextBox x:Name="PrintAuditDocumentNameTextBox" VerticalContentAlignment="Center" />
+                                </StackPanel>
+                            </Grid>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,4,0">
+                                    <TextBlock Margin="0,0,0,4" Text="颜色" />
+                                    <ComboBox x:Name="PrintAuditColorModeComboBox" SelectedIndex="0">
+                                        <ComboBoxItem Content="全部" />
+                                        <ComboBoxItem Content="黑白" Tag="Monochrome" />
+                                        <ComboBoxItem Content="彩色" Tag="Color" />
+                                        <ComboBoxItem Content="未知" Tag="Unknown" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="4,0">
+                                    <TextBlock Margin="0,0,0,4" Text="单双面" />
+                                    <ComboBox x:Name="PrintAuditDuplexModeComboBox" SelectedIndex="0">
+                                        <ComboBoxItem Content="全部" />
+                                        <ComboBoxItem Content="单面" Tag="Simplex" />
+                                        <ComboBoxItem Content="双面" Tag="Duplex" />
+                                        <ComboBoxItem Content="未知" Tag="Unknown" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Margin="4,0,0,0">
+                                    <TextBlock Margin="0,0,0,4" Text="状态" />
+                                    <ComboBox x:Name="PrintAuditStatusComboBox" SelectedIndex="0">
+                                        <ComboBoxItem Content="全部" />
+                                        <ComboBoxItem Content="已完成" Tag="Completed" />
+                                        <ComboBoxItem Content="失败" Tag="Failed" />
+                                        <ComboBoxItem Content="已取消" Tag="Canceled" />
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+                            <DockPanel Margin="0,0,0,8">
+                                <StackPanel DockPanel.Dock="Right" Margin="8,0,0,0" Orientation="Horizontal">
+                                    <Button Width="80"
+                                            Height="30"
+                                            Click="PrintAuditResetButton_Click"
+                                            Content="重置" />
+                                    <Button Width="80"
+                                            Height="30"
+                                            Margin="8,0,0,0"
+                                            Click="PrintAuditQueryButton_Click"
+                                            Content="查询" />
+                                    <Button x:Name="PrintAuditExportButton"
+                                            Width="80"
+                                            Height="30"
+                                            Margin="8,0,0,0"
+                                            Click="PrintAuditExportButton_Click"
+                                            Content="导出Excel" />
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Margin="0,0,0,4" Text="打印机" />
+                                    <TextBox x:Name="PrintAuditPrinterNameTextBox" VerticalContentAlignment="Center" />
+                                </StackPanel>
+                            </DockPanel>
                             <TextBlock x:Name="PrintAuditSummaryTextBlock"
                                        Margin="0,0,0,8"
                                        FontWeight="SemiBold"
-                                       Text="今日打印：0 页" />
+                                       Text="打印总计：0 页" />
                             <TextBlock x:Name="PrintAuditBreakdownTextBlock"
                                        Margin="0,0,0,8"
                                        Foreground="#4B5563"
@@ -323,17 +422,43 @@
                                       Height="220"
                                       AutoGenerateColumns="False"
                                       IsReadOnly="True"
-                                      HeadersVisibility="Column">
+                                      HeadersVisibility="Column"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                      ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Binding="{Binding CompletedAt, StringFormat={}{0:MM-dd HH:mm:ss}}" Header="时间" Width="105" />
+                                    <DataGridTextColumn Binding="{Binding HostName}" Header="主机名" Width="120" />
+                                    <DataGridTextColumn Binding="{Binding IpAddress}" Header="IP" Width="120" />
                                     <DataGridTextColumn Binding="{Binding UserName}" Header="用户" Width="90" />
-                                    <DataGridTextColumn Binding="{Binding DocumentName}" Header="文档" Width="*" />
+                                    <DataGridTextColumn Binding="{Binding DocumentName}" Header="文档" Width="240" />
                                     <DataGridTextColumn Binding="{Binding PrinterName}" Header="打印机" Width="130" />
                                     <DataGridTextColumn Binding="{Binding CountedPages}" Header="页数" Width="55" />
+                                    <DataGridTextColumn Binding="{Binding SheetCount}" Header="张数" Width="55" />
+                                    <DataGridTextColumn Binding="{Binding DuplexModeDisplay}" Header="单双面" Width="75" />
+                                    <DataGridTextColumn Binding="{Binding Copies}" Header="份数" Width="55" />
                                     <DataGridTextColumn Binding="{Binding ColorModeDisplay}" Header="模式" Width="70" />
                                     <DataGridTextColumn Binding="{Binding StatusDisplay}" Header="状态" Width="80" />
                                 </DataGrid.Columns>
                             </DataGrid>
+                            <DockPanel Margin="0,8,0,0">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button x:Name="PrintAuditPreviousPageButton"
+                                            Width="70"
+                                            Click="PrintAuditPreviousPageButton_Click"
+                                            Content="上一页"
+                                            IsEnabled="False" />
+                                    <Button x:Name="PrintAuditNextPageButton"
+                                            Width="70"
+                                            Margin="8,0,0,0"
+                                            Click="PrintAuditNextPageButton_Click"
+                                            Content="下一页"
+                                            IsEnabled="False" />
+                                </StackPanel>
+                                <TextBlock x:Name="PrintAuditPageTextBlock"
+                                           VerticalAlignment="Center"
+                                           Foreground="#4B5563"
+                                           Text="共 0 条 | 第 1 / 1 页" />
+                            </DockPanel>
                         </StackPanel>
                     </GroupBox>
 

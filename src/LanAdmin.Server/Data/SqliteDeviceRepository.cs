@@ -74,6 +74,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
             CREATE TABLE IF NOT EXISTS PrintAuditRecords (
                 AuditId TEXT PRIMARY KEY,
                 AgentId TEXT NOT NULL,
+                HostName TEXT NOT NULL DEFAULT '',
+                IpAddress TEXT NOT NULL DEFAULT '',
                 JobId INTEGER NOT NULL,
                 PrinterName TEXT NOT NULL,
                 UserName TEXT NOT NULL,
@@ -105,6 +107,12 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         await EnsureDeviceColumnExistsAsync(connection, "UptimeSeconds", "INTEGER NOT NULL DEFAULT 0", cancellationToken);
         await EnsureDeviceColumnExistsAsync(connection, "ShutdownThresholdDays", $"INTEGER NOT NULL DEFAULT {ShutdownThresholdDefaults.DefaultDays}", cancellationToken);
         await EnsurePrintAuditColumnExistsAsync(connection, "DocumentName", "TEXT NOT NULL DEFAULT ''", cancellationToken);
+        await EnsurePrintAuditColumnExistsAsync(connection, "HostName", "TEXT NOT NULL DEFAULT ''", cancellationToken);
+        await EnsurePrintAuditColumnExistsAsync(connection, "IpAddress", "TEXT NOT NULL DEFAULT ''", cancellationToken);
+        await using var printAuditIpIndexCommand = connection.CreateCommand();
+        printAuditIpIndexCommand.CommandText =
+            "CREATE INDEX IF NOT EXISTS IX_PrintAuditRecords_IpAddress_CompletedAt ON PrintAuditRecords(IpAddress, CompletedAt);";
+        await printAuditIpIndexCommand.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task UpsertRegistrationAsync(AgentRegisterMessage message, CancellationToken cancellationToken)
@@ -778,16 +786,18 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
             command.CommandText =
                 """
                 INSERT OR IGNORE INTO PrintAuditRecords (
-                    AuditId, AgentId, JobId, PrinterName, UserName, DocumentName, SubmittedAt, CompletedAt,
+                    AuditId, AgentId, HostName, IpAddress, JobId, PrinterName, UserName, DocumentName, SubmittedAt, CompletedAt,
                     TotalPages, PagesPrinted, Copies, DuplexMode, ColorMode, ColorPages,
                     MonochromePages, UnknownColorPages, Status)
                 VALUES (
-                    $auditId, $agentId, $jobId, $printerName, $userName, $documentName, $submittedAt, $completedAt,
+                    $auditId, $agentId, $hostName, $ipAddress, $jobId, $printerName, $userName, $documentName, $submittedAt, $completedAt,
                     $totalPages, $pagesPrinted, $copies, $duplexMode, $colorMode, $colorPages,
                     $monochromePages, $unknownColorPages, $status);
                 """;
             command.Parameters.AddWithValue("$auditId", record.AuditId);
             command.Parameters.AddWithValue("$agentId", record.AgentId);
+            command.Parameters.AddWithValue("$hostName", record.HostName ?? "");
+            command.Parameters.AddWithValue("$ipAddress", record.IpAddress ?? "");
             command.Parameters.AddWithValue("$jobId", record.JobId);
             command.Parameters.AddWithValue("$printerName", record.PrinterName);
             command.Parameters.AddWithValue("$userName", record.UserName);
@@ -817,6 +827,13 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         DateTimeOffset to,
         string? agentId,
         string? userName,
+        string? ipAddress,
+        string? hostName,
+        string? documentName,
+        string? printerName,
+        PrintColorMode? colorMode,
+        string? duplexMode,
+        PrintAuditStatus? status,
         CancellationToken cancellationToken)
     {
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -827,21 +844,35 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
                    COALESCE(SUM(ColorPages + MonochromePages + UnknownColorPages), 0),
                    COALESCE(SUM(ColorPages), 0),
                    COALESCE(SUM(MonochromePages), 0),
-                   COALESCE(SUM(UnknownColorPages), 0)
-            FROM PrintAuditRecords
-            WHERE Status = $completed
-              AND CompletedAt >= $from
-              AND CompletedAt < $to
-              AND ($agentId IS NULL OR AgentId = $agentId)
-              AND ($userName IS NULL OR UserName = $userName);
+                   COALESCE(SUM(UnknownColorPages), 0),
+                   COALESCE(SUM(
+                       CASE
+                           WHEN p.DuplexMode IN ('DuplexLongEdge', 'DuplexShortEdge')
+                               THEN (p.ColorPages + p.MonochromePages + p.UnknownColorPages + 1) / 2
+                           ELSE p.ColorPages + p.MonochromePages + p.UnknownColorPages
+                       END), 0)
+            FROM PrintAuditRecords AS p
+            LEFT JOIN Devices AS d ON d.AgentId = p.AgentId
+            WHERE p.Status = COALESCE($status, $completed)
+              AND p.CompletedAt >= $from
+              AND p.CompletedAt < $to
+              AND ($agentId IS NULL OR p.AgentId = $agentId)
+              AND ($userName IS NULL OR p.UserName LIKE $userNamePattern)
+              AND ($ipAddress IS NULL OR COALESCE(NULLIF(p.IpAddress, ''), d.IpAddress, '') = $ipAddress)
+              AND ($hostName IS NULL OR COALESCE(NULLIF(p.HostName, ''), d.HostName, '') LIKE $hostNamePattern)
+              AND ($documentName IS NULL OR p.DocumentName LIKE $documentNamePattern)
+              AND ($printerName IS NULL OR p.PrinterName LIKE $printerNamePattern)
+              AND ($colorMode IS NULL OR p.ColorMode = $colorMode)
+              AND ($duplexMode IS NULL OR p.DuplexMode = $duplexMode OR
+                   ($duplexMode = 'Duplex' AND p.DuplexMode IN ('DuplexLongEdge', 'DuplexShortEdge')));
             """;
-        BindPrintAuditFilters(command, from, to, agentId, userName);
+        BindPrintAuditFilters(command, from, to, agentId, userName, ipAddress, hostName, documentName, printerName, colorMode, duplexMode, status);
         command.Parameters.AddWithValue("$completed", (int)PrintAuditStatus.Completed);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
-            return new PrintAuditSummaryDto(0, 0, 0, 0, 0);
+            return new PrintAuditSummaryDto(0, 0, 0, 0, 0, 0);
         }
 
         return new PrintAuditSummaryDto(
@@ -849,34 +880,71 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
             reader.GetInt64(1),
             reader.GetInt64(2),
             reader.GetInt64(3),
-            reader.GetInt64(4));
+            reader.GetInt64(4),
+            reader.GetInt64(5));
     }
 
-    public async Task<IReadOnlyList<PrintAuditRecordDto>> GetPrintAuditRecordsAsync(
+    public async Task<PrintAuditPageDto> GetPrintAuditRecordsAsync(
         DateTimeOffset from,
         DateTimeOffset to,
         string? agentId,
         string? userName,
-        int limit,
+        string? ipAddress,
+        string? hostName,
+        string? documentName,
+        string? printerName,
+        PrintColorMode? colorMode,
+        string? duplexMode,
+        PrintAuditStatus? status,
+        int page,
+        int pageSize,
         CancellationToken cancellationToken)
     {
         await using var connection = await OpenConnectionAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText =
+        var requestedPage = Math.Max(1, page);
+        var normalizedPageSize = Math.Clamp(pageSize, 1, 1000);
+
+        const string fromAndJoin =
+            "FROM PrintAuditRecords AS p LEFT JOIN Devices AS d ON d.AgentId = p.AgentId";
+        const string whereClause =
             """
-            SELECT AuditId, AgentId, JobId, PrinterName, UserName, DocumentName, SubmittedAt, CompletedAt,
-                   TotalPages, PagesPrinted, Copies, DuplexMode, ColorMode, ColorPages,
-                   MonochromePages, UnknownColorPages, Status
-            FROM PrintAuditRecords
-            WHERE CompletedAt >= $from
-              AND CompletedAt < $to
-              AND ($agentId IS NULL OR AgentId = $agentId)
-              AND ($userName IS NULL OR UserName = $userName)
-            ORDER BY CompletedAt DESC
-            LIMIT $limit;
+            WHERE p.CompletedAt >= $from
+              AND p.CompletedAt < $to
+              AND ($agentId IS NULL OR p.AgentId = $agentId)
+              AND ($userName IS NULL OR p.UserName LIKE $userNamePattern)
+              AND ($ipAddress IS NULL OR COALESCE(NULLIF(p.IpAddress, ''), d.IpAddress, '') = $ipAddress)
+              AND ($hostName IS NULL OR COALESCE(NULLIF(p.HostName, ''), d.HostName, '') LIKE $hostNamePattern)
+              AND ($documentName IS NULL OR p.DocumentName LIKE $documentNamePattern)
+              AND ($printerName IS NULL OR p.PrinterName LIKE $printerNamePattern)
+              AND ($colorMode IS NULL OR p.ColorMode = $colorMode)
+              AND ($duplexMode IS NULL OR p.DuplexMode = $duplexMode OR
+                   ($duplexMode = 'Duplex' AND p.DuplexMode IN ('DuplexLongEdge', 'DuplexShortEdge')))
+              AND ($status IS NULL OR p.Status = $status)
             """;
-        BindPrintAuditFilters(command, from, to, agentId, userName);
-        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000));
+
+        await using var countCommand = connection.CreateCommand();
+        countCommand.CommandText = $"SELECT COUNT(*) {fromAndJoin} {whereClause};";
+        BindPrintAuditFilters(countCommand, from, to, agentId, userName, ipAddress, hostName, documentName, printerName, colorMode, duplexMode, status);
+        var totalCount = checked((int)(long)(await countCommand.ExecuteScalarAsync(cancellationToken) ?? 0L));
+        var totalPages = Math.Max(1, (totalCount + normalizedPageSize - 1) / normalizedPageSize);
+        var normalizedPage = Math.Min(requestedPage, totalPages);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT p.AuditId, p.AgentId, p.JobId, p.PrinterName, p.UserName, p.DocumentName,
+                   p.SubmittedAt, p.CompletedAt, p.TotalPages, p.PagesPrinted, p.Copies,
+                   p.DuplexMode, p.ColorMode, p.ColorPages, p.MonochromePages,
+                   p.UnknownColorPages, p.Status,
+                   COALESCE(NULLIF(p.HostName, ''), d.HostName, ''),
+                   COALESCE(NULLIF(p.IpAddress, ''), d.IpAddress, '')
+            {fromAndJoin}
+            {whereClause}
+            ORDER BY p.CompletedAt DESC, p.AuditId DESC
+            LIMIT $pageSize OFFSET $offset;
+            """;
+        BindPrintAuditFilters(command, from, to, agentId, userName, ipAddress, hostName, documentName, printerName, colorMode, duplexMode, status);
+        command.Parameters.AddWithValue("$pageSize", normalizedPageSize);
+        command.Parameters.AddWithValue("$offset", (normalizedPage - 1) * normalizedPageSize);
 
         var records = new List<PrintAuditRecordDto>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -899,10 +967,14 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
                 reader.GetInt32(13),
                 reader.GetInt32(14),
                 reader.GetInt32(15),
-                (PrintAuditStatus)reader.GetInt32(16)));
+                (PrintAuditStatus)reader.GetInt32(16))
+            {
+                HostName = reader.GetString(17),
+                IpAddress = reader.GetString(18)
+            });
         }
 
-        return records;
+        return new PrintAuditPageDto(records, totalCount, normalizedPage, normalizedPageSize);
     }
 
     private static void BindPrintAuditFilters(
@@ -910,13 +982,33 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         DateTimeOffset from,
         DateTimeOffset to,
         string? agentId,
-        string? userName)
+        string? userName,
+        string? ipAddress,
+        string? hostName,
+        string? documentName,
+        string? printerName,
+        PrintColorMode? colorMode,
+        string? duplexMode,
+        PrintAuditStatus? status)
     {
         command.Parameters.AddWithValue("$from", from.ToUniversalTime().ToString("O"));
         command.Parameters.AddWithValue("$to", to.ToUniversalTime().ToString("O"));
         command.Parameters.AddWithValue("$agentId", string.IsNullOrWhiteSpace(agentId) ? DBNull.Value : agentId.Trim());
         command.Parameters.AddWithValue("$userName", string.IsNullOrWhiteSpace(userName) ? DBNull.Value : userName.Trim());
+        command.Parameters.AddWithValue("$userNamePattern", BuildLikePattern(userName));
+        command.Parameters.AddWithValue("$ipAddress", string.IsNullOrWhiteSpace(ipAddress) ? DBNull.Value : ipAddress.Trim());
+        command.Parameters.AddWithValue("$hostName", string.IsNullOrWhiteSpace(hostName) ? DBNull.Value : hostName.Trim());
+        command.Parameters.AddWithValue("$hostNamePattern", BuildLikePattern(hostName));
+        command.Parameters.AddWithValue("$documentName", string.IsNullOrWhiteSpace(documentName) ? DBNull.Value : documentName.Trim());
+        command.Parameters.AddWithValue("$documentNamePattern", BuildLikePattern(documentName));
+        command.Parameters.AddWithValue("$printerName", string.IsNullOrWhiteSpace(printerName) ? DBNull.Value : printerName.Trim());
+        command.Parameters.AddWithValue("$printerNamePattern", BuildLikePattern(printerName));
+        command.Parameters.AddWithValue("$colorMode", colorMode.HasValue ? (int)colorMode.Value : DBNull.Value);
+        command.Parameters.AddWithValue("$duplexMode", string.IsNullOrWhiteSpace(duplexMode) ? DBNull.Value : duplexMode.Trim());
+        command.Parameters.AddWithValue("$status", status.HasValue ? (int)status.Value : DBNull.Value);
     }
+
+    private static string BuildLikePattern(string? value) => $"%{value?.Trim() ?? ""}%";
 
     private static bool IsValidPrintAuditRecord(PrintAuditRecordDto record)
     {
@@ -926,6 +1018,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
                !string.IsNullOrWhiteSpace(record.PrinterName) &&
                record.PrinterName.Length <= 512 &&
                record.UserName.Length <= 256 &&
+               (record.HostName is null || record.HostName.Length <= 256) &&
+               (record.IpAddress is null || record.IpAddress.Length <= 64) &&
                (record.DocumentName is null || record.DocumentName.Length <= 1024) &&
                record.TotalPages >= 0 &&
                record.PagesPrinted >= 0 &&

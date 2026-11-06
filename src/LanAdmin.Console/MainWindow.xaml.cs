@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using ClosedXML.Excel;
 using LanAdmin.Console.Services;
 using LanAdmin.Contracts;
 using Microsoft.Win32;
@@ -17,6 +18,7 @@ namespace LanAdmin.Console;
 public partial class MainWindow : Window
 {
     private const string UngroupedName = "未分组";
+    private const int PrintAuditPageSize = 100;
     private static readonly TimeZoneInfo BeijingTimeZone = TimeZoneInfo.FindSystemTimeZoneById("China Standard Time");
 
     private readonly ServerApiClient _apiClient;
@@ -32,6 +34,7 @@ public partial class MainWindow : Window
     private bool _isRestoringGroupUiState;
     private bool _isRefreshingDeviceGroups;
     private bool _isSynchronizingSelection;
+    private int _printAuditPage = 1;
 
     private List<DeviceDto> _allDevices = [];
     private string? _selectedAgentId;
@@ -41,6 +44,8 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         _apiClient = new ServerApiClient();
+        PrintAuditFromDatePicker.SelectedDate = DateTime.Today;
+        PrintAuditToDatePicker.SelectedDate = DateTime.Today;
 
         DeviceGroupsItemsControl.ItemsSource = _deviceGroups;
         EventsDataGrid.ItemsSource = _events;
@@ -530,26 +535,301 @@ public partial class MainWindow : Window
 
     private async Task RefreshPrintAuditAsync()
     {
-        var beijingNow = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, BeijingTimeZone);
-        var from = new DateTimeOffset(
-            beijingNow.Year,
-            beijingNow.Month,
-            beijingNow.Day,
-            0,
-            0,
-            0,
-            beijingNow.Offset);
-        var to = from.AddDays(1);
+        if (!TryGetPrintAuditQueryOptions(out var query, out var errorMessage))
+        {
+            PrintAuditSummaryTextBlock.Text = errorMessage;
+            ReplaceItems(_printAuditRecords, []);
+            UpdatePrintAuditPagination(0, 1, PrintAuditPageSize);
+            return;
+        }
 
-        var summary = await _apiClient.GetPrintAuditSummaryAsync(from, to);
-        PrintAuditSummaryTextBlock.Text = $"今日打印：{summary.TotalPages} 页";
+        var summary = await _apiClient.GetPrintAuditSummaryAsync(
+            query!.From,
+            query.To,
+            userName: query.UserName,
+            ipAddress: query.IpAddress,
+            hostName: query.HostName,
+            documentName: query.DocumentName,
+            printerName: query.PrinterName,
+            colorMode: query.ColorMode,
+            duplexMode: query.DuplexMode,
+            status: query.Status);
+        PrintAuditSummaryTextBlock.Text = $"{query.DisplayRange} 打印总计：{summary.TotalPages} 页 / {summary.TotalSheets} 张";
         PrintAuditBreakdownTextBlock.Text =
             $"彩色 {summary.ColorPages} | 黑白 {summary.MonochromePages} | 未知 {summary.UnknownColorPages} | 任务 {summary.JobCount}";
 
-        var records = await _apiClient.GetPrintAuditsAsync(from, to, limit: 200);
+        var result = await _apiClient.GetPrintAuditsAsync(
+            query.From,
+            query.To,
+            userName: query.UserName,
+            page: _printAuditPage,
+            pageSize: PrintAuditPageSize,
+            ipAddress: query.IpAddress,
+            hostName: query.HostName,
+            documentName: query.DocumentName,
+            printerName: query.PrinterName,
+            colorMode: query.ColorMode,
+            duplexMode: query.DuplexMode,
+            status: query.Status);
         ReplaceItems(
             _printAuditRecords,
-            records.Select(record => new PrintAuditRowViewModel(ToBeijingPrintAudit(record))));
+            result.Records.Select(record => new PrintAuditRowViewModel(ToBeijingPrintAudit(record))));
+        UpdatePrintAuditPagination(result.TotalCount, result.Page, result.PageSize);
+    }
+
+    private bool TryGetPrintAuditQueryOptions(out PrintAuditQueryOptions? query, out string errorMessage)
+    {
+        query = null;
+        var fromDate = PrintAuditFromDatePicker.SelectedDate?.Date;
+        var toDate = PrintAuditToDatePicker.SelectedDate?.Date;
+        if (fromDate is null || toDate is null || toDate < fromDate)
+        {
+            errorMessage = "请选择有效的开始和结束日期";
+            return false;
+        }
+
+        var fromLocalDate = DateTime.SpecifyKind(fromDate.Value, DateTimeKind.Unspecified);
+        var toExclusiveDate = DateTime.SpecifyKind(toDate.Value.AddDays(1), DateTimeKind.Unspecified);
+        var from = new DateTimeOffset(fromLocalDate, BeijingTimeZone.GetUtcOffset(fromLocalDate));
+        var to = new DateTimeOffset(toExclusiveDate, BeijingTimeZone.GetUtcOffset(toExclusiveDate));
+        var displayRange = fromDate.Value == toDate.Value
+            ? fromDate.Value.ToString("yyyy-MM-dd")
+            : $"{fromDate.Value:yyyy-MM-dd} 至 {toDate.Value:yyyy-MM-dd}";
+
+        query = new PrintAuditQueryOptions(
+            from,
+            to,
+            displayRange,
+            PrintAuditIpTextBox.Text.Trim(),
+            PrintAuditHostNameTextBox.Text.Trim(),
+            PrintAuditUserNameTextBox.Text.Trim(),
+            PrintAuditDocumentNameTextBox.Text.Trim(),
+            PrintAuditPrinterNameTextBox.Text.Trim(),
+            TryParseComboBoxTag<PrintColorMode>(PrintAuditColorModeComboBox),
+            (PrintAuditDuplexModeComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString(),
+            TryParseComboBoxTag<PrintAuditStatus>(PrintAuditStatusComboBox));
+        errorMessage = "";
+        return true;
+    }
+
+    private async void PrintAuditQueryButton_Click(object sender, RoutedEventArgs e)
+    {
+        _printAuditPage = 1;
+        try
+        {
+            await RefreshPrintAuditAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"查询打印审计失败：{ex.Message}", "查询失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void PrintAuditResetButton_Click(object sender, RoutedEventArgs e)
+    {
+        _printAuditPage = 1;
+        PrintAuditFromDatePicker.SelectedDate = DateTime.Today;
+        PrintAuditToDatePicker.SelectedDate = DateTime.Today;
+        PrintAuditIpTextBox.Clear();
+        PrintAuditHostNameTextBox.Clear();
+        PrintAuditUserNameTextBox.Clear();
+        PrintAuditDocumentNameTextBox.Clear();
+        PrintAuditPrinterNameTextBox.Clear();
+        PrintAuditColorModeComboBox.SelectedIndex = 0;
+        PrintAuditDuplexModeComboBox.SelectedIndex = 0;
+        PrintAuditStatusComboBox.SelectedIndex = 0;
+        try
+        {
+            await RefreshPrintAuditAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"重置打印审计查询失败：{ex.Message}", "查询失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void PrintAuditExportButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryGetPrintAuditQueryOptions(out var query, out var errorMessage))
+        {
+            MessageBox.Show(this, errorMessage, "无法导出", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var originalContent = PrintAuditExportButton.Content;
+        PrintAuditExportButton.IsEnabled = false;
+        PrintAuditExportButton.Content = "导出中...";
+
+        try
+        {
+            var dialog = new SaveFileDialog
+            {
+                Title = "导出打印审计",
+                Filter = "Excel 工作簿|*.xlsx",
+                DefaultExt = ".xlsx",
+                AddExtension = true,
+                FileName = $"打印审计_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx"
+            };
+            if (dialog.ShowDialog(this) != true)
+            {
+                return;
+            }
+
+            const int exportPageSize = 1000;
+            var exportNow = DateTimeOffset.UtcNow;
+            var exportTo = query!.From < exportNow && query.To > exportNow
+                ? exportNow.AddTicks(1)
+                : query.To;
+            var records = new List<PrintAuditRecordDto>();
+            var page = 1;
+            var totalPages = 1;
+
+            do
+            {
+                var result = await _apiClient.GetPrintAuditsAsync(
+                    query.From,
+                    exportTo,
+                    userName: query.UserName,
+                    page: page,
+                    pageSize: exportPageSize,
+                    ipAddress: query.IpAddress,
+                    hostName: query.HostName,
+                    documentName: query.DocumentName,
+                    printerName: query.PrinterName,
+                    colorMode: query.ColorMode,
+                    duplexMode: query.DuplexMode,
+                    status: query.Status);
+                records.AddRange(result.Records);
+                totalPages = Math.Max(1, (result.TotalCount + result.PageSize - 1) / result.PageSize);
+                page++;
+            }
+            while (page <= totalPages);
+
+            if (records.Count == 0)
+            {
+                MessageBox.Show(this, "当前筛选条件下没有可导出的打印审计记录。", "没有数据", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var exportRecords = records.Select(ToBeijingPrintAudit).ToList();
+            await Task.Run(() => WritePrintAuditExcel(dialog.FileName, exportRecords));
+            MessageBox.Show(
+                this,
+                $"已导出 {records.Count} 条打印审计记录。\n{dialog.FileName}",
+                "导出完成",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"导出打印审计失败：{ex.Message}", "导出失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            PrintAuditExportButton.Content = originalContent;
+            PrintAuditExportButton.IsEnabled = true;
+        }
+    }
+
+    private static void WritePrintAuditExcel(string filePath, IReadOnlyList<PrintAuditRecordDto> records)
+    {
+        const int maxDataRowsPerSheet = 1_000_000;
+        string[] headers = ["时间", "主机名", "IP", "用户", "文档", "打印机", "页数", "张数", "单双面", "份数", "模式", "状态"];
+        using var workbook = new XLWorkbook();
+
+        for (var offset = 0; offset < records.Count; offset += maxDataRowsPerSheet)
+        {
+            var sheetNumber = offset / maxDataRowsPerSheet + 1;
+            var count = Math.Min(maxDataRowsPerSheet, records.Count - offset);
+            var worksheet = workbook.Worksheets.Add(sheetNumber == 1 ? "打印审计" : $"打印审计{sheetNumber}");
+
+            for (var column = 0; column < headers.Length; column++)
+            {
+                worksheet.Cell(1, column + 1).Value = headers[column];
+            }
+
+            for (var index = 0; index < count; index++)
+            {
+                var record = records[offset + index];
+                var row = new PrintAuditRowViewModel(record);
+                var excelRow = index + 2;
+                worksheet.Cell(excelRow, 1).Value = row.CompletedAt.DateTime;
+                worksheet.Cell(excelRow, 2).Value = row.HostName;
+                worksheet.Cell(excelRow, 3).Value = row.IpAddress;
+                worksheet.Cell(excelRow, 4).Value = row.UserName;
+                worksheet.Cell(excelRow, 5).Value = row.DocumentName ?? "";
+                worksheet.Cell(excelRow, 6).Value = row.PrinterName;
+                worksheet.Cell(excelRow, 7).Value = row.CountedPages;
+                worksheet.Cell(excelRow, 8).Value = row.SheetCount;
+                worksheet.Cell(excelRow, 9).Value = row.DuplexModeDisplay;
+                worksheet.Cell(excelRow, 10).Value = row.Copies;
+                worksheet.Cell(excelRow, 11).Value = row.ColorModeDisplay;
+                worksheet.Cell(excelRow, 12).Value = row.StatusDisplay;
+            }
+
+            var table = worksheet.Range(1, 1, count + 1, headers.Length).CreateTable($"PrintAudit{sheetNumber}");
+            table.Theme = XLTableTheme.TableStyleMedium2;
+            worksheet.SheetView.FreezeRows(1);
+            worksheet.Column(1).Style.DateFormat.Format = "yyyy-mm-dd hh:mm:ss";
+            worksheet.Column(1).Width = 20;
+            worksheet.Column(2).Width = 18;
+            worksheet.Column(3).Width = 16;
+            worksheet.Column(4).Width = 16;
+            worksheet.Column(5).Width = 40;
+            worksheet.Column(6).Width = 24;
+            worksheet.Columns(7, 8).Width = 10;
+            worksheet.Column(9).Width = 16;
+            worksheet.Column(10).Width = 10;
+            worksheet.Columns(11, 12).Width = 12;
+            worksheet.Range(2, 7, count + 1, 10).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        }
+
+        workbook.SaveAs(filePath);
+    }
+
+    private async void PrintAuditPreviousPageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_printAuditPage <= 1)
+        {
+            return;
+        }
+
+        _printAuditPage--;
+        await RefreshPrintAuditPageWithErrorAsync();
+    }
+
+    private async void PrintAuditNextPageButton_Click(object sender, RoutedEventArgs e)
+    {
+        _printAuditPage++;
+        await RefreshPrintAuditPageWithErrorAsync();
+    }
+
+    private async Task RefreshPrintAuditPageWithErrorAsync()
+    {
+        try
+        {
+            await RefreshPrintAuditAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"加载打印审计分页失败：{ex.Message}", "加载失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void UpdatePrintAuditPagination(int totalCount, int page, int pageSize)
+    {
+        var totalPages = Math.Max(1, (totalCount + pageSize - 1) / pageSize);
+        _printAuditPage = Math.Clamp(page, 1, totalPages);
+        PrintAuditPageTextBlock.Text = $"共 {totalCount} 条 | 第 {_printAuditPage} / {totalPages} 页";
+        PrintAuditPreviousPageButton.IsEnabled = _printAuditPage > 1;
+        PrintAuditNextPageButton.IsEnabled = _printAuditPage < totalPages;
+    }
+
+    private static TEnum? TryParseComboBoxTag<TEnum>(ComboBox comboBox)
+        where TEnum : struct, Enum
+    {
+        var value = (comboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        return Enum.TryParse<TEnum>(value, out var result) ? result : null;
     }
 
     private async void UploadAgentUpdateButton_Click(object sender, RoutedEventArgs e)
@@ -1412,15 +1692,39 @@ public partial class MainWindow : Window
         public string? ErrorMessage { get; }
     }
 
+    private sealed record PrintAuditQueryOptions(
+        DateTimeOffset From,
+        DateTimeOffset To,
+        string DisplayRange,
+        string IpAddress,
+        string HostName,
+        string UserName,
+        string DocumentName,
+        string PrinterName,
+        PrintColorMode? ColorMode,
+        string? DuplexMode,
+        PrintAuditStatus? Status);
+
     private sealed class PrintAuditRowViewModel
     {
         public PrintAuditRowViewModel(PrintAuditRecordDto record)
         {
             CompletedAt = record.CompletedAt;
+            HostName = record.HostName;
+            IpAddress = record.IpAddress;
             UserName = record.UserName;
             DocumentName = record.DocumentName;
             PrinterName = record.PrinterName;
             CountedPages = record.CountedPages;
+            Copies = record.Copies;
+            SheetCount = record.SheetCount;
+            DuplexModeDisplay = record.DuplexMode switch
+            {
+                "Simplex" => "单面",
+                "DuplexLongEdge" => "双面（长边）",
+                "DuplexShortEdge" => "双面（短边）",
+                _ => "未知"
+            };
             ColorModeDisplay = record.ColorMode switch
             {
                 PrintColorMode.Color => "彩色",
@@ -1437,10 +1741,15 @@ public partial class MainWindow : Window
         }
 
         public DateTimeOffset CompletedAt { get; }
+        public string HostName { get; }
+        public string IpAddress { get; }
         public string UserName { get; }
         public string? DocumentName { get; }
         public string PrinterName { get; }
         public int CountedPages { get; }
+        public int SheetCount { get; }
+        public int Copies { get; }
+        public string DuplexModeDisplay { get; }
         public string ColorModeDisplay { get; }
         public string StatusDisplay { get; }
     }

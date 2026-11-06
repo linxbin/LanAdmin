@@ -100,13 +100,20 @@ app.MapGet("/api/print-audits/summary", async (
     DateTimeOffset? to,
     string? agentId,
     string? userName,
+    string? ipAddress,
+    string? hostName,
+    string? documentName,
+    string? printerName,
+    PrintColorMode? colorMode,
+    string? duplexMode,
+    PrintAuditStatus? status,
     IDeviceRepository repository,
     CancellationToken cancellationToken) =>
 {
     var range = NormalizePrintAuditRange(from, to);
     if (range is null)
     {
-        return Results.BadRequest("Print audit range must be no longer than 366 days.");
+        return Results.BadRequest("Print audit end time must be later than the start time.");
     }
 
     var summary = await repository.GetPrintAuditSummaryAsync(
@@ -114,6 +121,13 @@ app.MapGet("/api/print-audits/summary", async (
         range.Value.To,
         agentId,
         userName,
+        ipAddress,
+        hostName,
+        documentName,
+        printerName,
+        colorMode,
+        duplexMode,
+        status,
         cancellationToken);
     return Results.Ok(summary);
 });
@@ -123,14 +137,22 @@ app.MapGet("/api/print-audits", async (
     DateTimeOffset? to,
     string? agentId,
     string? userName,
-    int? limit,
+    string? ipAddress,
+    string? hostName,
+    string? documentName,
+    string? printerName,
+    PrintColorMode? colorMode,
+    string? duplexMode,
+    PrintAuditStatus? status,
+    int? page,
+    int? pageSize,
     IDeviceRepository repository,
     CancellationToken cancellationToken) =>
 {
     var range = NormalizePrintAuditRange(from, to);
     if (range is null)
     {
-        return Results.BadRequest("Print audit range must be no longer than 366 days.");
+        return Results.BadRequest("Print audit end time must be later than the start time.");
     }
 
     var records = await repository.GetPrintAuditRecordsAsync(
@@ -138,7 +160,15 @@ app.MapGet("/api/print-audits", async (
         range.Value.To,
         agentId,
         userName,
-        limit ?? 200,
+        ipAddress,
+        hostName,
+        documentName,
+        printerName,
+        colorMode,
+        duplexMode,
+        status,
+        page ?? 1,
+        pageSize ?? 100,
         cancellationToken);
     return Results.Ok(records);
 });
@@ -560,7 +590,7 @@ static (DateTimeOffset From, DateTimeOffset To)? NormalizePrintAuditRange(DateTi
 {
     var normalizedFrom = (from ?? DateTimeOffset.UtcNow.Date).ToUniversalTime();
     var normalizedTo = (to ?? DateTimeOffset.UtcNow.AddDays(1).Date).ToUniversalTime();
-    if (normalizedTo <= normalizedFrom || normalizedTo - normalizedFrom > TimeSpan.FromDays(366))
+    if (normalizedTo <= normalizedFrom)
     {
         return null;
     }

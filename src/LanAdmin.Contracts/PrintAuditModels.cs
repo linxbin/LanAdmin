@@ -33,7 +33,15 @@ public sealed record PrintAuditRecordDto(
     int UnknownColorPages,
     PrintAuditStatus Status)
 {
+    public string HostName { get; init; } = "";
+
+    public string IpAddress { get; init; } = "";
+
     public int CountedPages => ColorPages + MonochromePages + UnknownColorPages;
+
+    public int SheetCount => DuplexMode is "DuplexLongEdge" or "DuplexShortEdge"
+        ? (CountedPages + 1) / 2
+        : CountedPages;
 }
 
 public sealed record PrintAuditBatchMessage(
@@ -51,4 +59,11 @@ public sealed record PrintAuditSummaryDto(
     long TotalPages,
     long ColorPages,
     long MonochromePages,
-    long UnknownColorPages);
+    long UnknownColorPages,
+    long TotalSheets);
+
+public sealed record PrintAuditPageDto(
+    IReadOnlyList<PrintAuditRecordDto> Records,
+    int TotalCount,
+    int Page,
+    int PageSize);

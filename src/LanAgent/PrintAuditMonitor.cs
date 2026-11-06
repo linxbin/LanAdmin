@@ -104,6 +104,7 @@ public sealed class PrintAuditMonitor : BackgroundService
         var pages = Math.Max(0, job.PagesPrinted > 0 ? job.PagesPrinted : job.TotalPages);
         var successfulPages = status == PrintAuditStatus.Completed ? pages : 0;
         var auditId = BuildAuditId(job);
+        var deviceSnapshot = DeviceSnapshot.Capture();
 
         return new PrintAuditRecordDto(
             auditId,
@@ -122,7 +123,11 @@ public sealed class PrintAuditMonitor : BackgroundService
             job.ColorMode == PrintColorMode.Color ? successfulPages : 0,
             job.ColorMode == PrintColorMode.Monochrome ? successfulPages : 0,
             job.ColorMode == PrintColorMode.Unknown ? successfulPages : 0,
-            status);
+            status)
+        {
+            HostName = deviceSnapshot.HostName,
+            IpAddress = deviceSnapshot.IpAddress
+        };
     }
 
     private string BuildAuditId(ObservedPrintJob job)
