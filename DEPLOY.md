@@ -163,7 +163,11 @@ The current implementation verifies transport size and SHA-256 integrity. Before
 
 ## Print Audit
 
-The Agent monitors Windows print queues through the Windows spooler API. It records completed print jobs and reports:
+The Agent scans the Windows print queues it can open and reads completion event 307 from the local `Microsoft-Windows-PrintService/Operational` log. It attempts to enable this log at service startup and continues using queue scans if the log is unavailable. The first event read starts at service startup. Subsequent starts resume from the saved position while events remain in the Windows log.
+
+Event 307 captures short jobs and jobs in redirected queues when the Windows instance running the Agent logs the event. Queue observations supply additional driver settings when they match the event. If a redirection product logs the job only on the client or a separate print server, the Agent in the virtual desktop cannot see that event. Use the Agent log to check whether event collection is active or a queue cannot be opened.
+
+Print audit records report:
 
 * printer and Windows user
 * document name reported by the Windows print job
@@ -172,9 +176,11 @@ The Agent monitors Windows print queues through the Windows spooler API. It reco
 * copies and simplex/duplex mode when available
 * color mode selected by the print job: `Color`, `Monochrome`, or `Unknown`
 
+Event 307 supplies the Windows completion time and page count when available. If there is no matching queue observation, copies default to one, color and duplex are unknown, and the event time is also used for the submission time. Queue scans still infer the outcome for tasks without a matching event.
+
 Color pages are calculated from the print task's selected color mode. The Agent does not inspect document content and cannot determine which individual pages contain color. Document names are collected from the Windows print job metadata and may contain sensitive business information.
 
-Pending audit records are stored under `%ProgramData%\LanAdmin\Agent\print-audit-outbox.json` until the Server acknowledges them. The Server de-duplicates records by `AuditId`.
+Pending audit records and the event read position are stored together in `%ProgramData%\LanAdmin\Agent\print-audit-outbox.json`. The Agent preserves pending records in the previous list format when it upgrades. The Server de-duplicates records by `AuditId`.
 
 ### Agent Silent Install
 

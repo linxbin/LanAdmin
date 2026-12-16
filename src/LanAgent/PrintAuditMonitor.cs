@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics.Eventing.Reader;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,13 +12,16 @@ public sealed class PrintAuditMonitor : BackgroundService
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PrinterRefreshInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan StaleJobTimeout = TimeSpan.FromHours(1);
+    private static readonly TimeSpan CompletionEventGracePeriod = TimeSpan.FromSeconds(15);
 
     private readonly ILogger<PrintAuditMonitor> _logger;
     private readonly PrintAuditOutbox _outbox;
     private readonly string _agentId = AgentIdentityStore.GetOrCreateAgentId();
-    private readonly Dictionary<string, ObservedPrintJob> _observedJobs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _captureLock = new();
+    private readonly Dictionary<QueueJobKey, TrackedPrintJob> _observedJobs = [];
+    private readonly Dictionary<string, string?> _queueErrors = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<string> _printers = [];
-    private DateTimeOffset _nextPrinterRefreshAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextPrinterRefreshAt;
 
     public PrintAuditMonitor(ILogger<PrintAuditMonitor> logger, PrintAuditOutbox outbox)
     {
@@ -28,116 +32,277 @@ public sealed class PrintAuditMonitor : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("Print audit monitoring started.");
+        await Task.WhenAll(
+            Task.Run(() => MonitorQueuesAsync(stoppingToken), stoppingToken),
+            MonitorCompletionEventsAsync(stoppingToken));
+    }
 
+    private async Task MonitorQueuesAsync(CancellationToken stoppingToken)
+    {
+        var scanFailed = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                ScanPrintQueues();
+                ScanPrintQueues(stoppingToken);
+                scanFailed = false;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Print audit scan failed.");
+                if (!scanFailed)
+                {
+                    _logger.LogWarning(ex, "Print audit scan failed.");
+                    scanFailed = true;
+                }
             }
 
             await Task.Delay(PollInterval, stoppingToken);
         }
     }
 
-    private void ScanPrintQueues()
+    private void ScanPrintQueues(CancellationToken stoppingToken)
     {
         var now = DateTimeOffset.UtcNow;
         if (now >= _nextPrinterRefreshAt)
         {
-            _printers = PrintSpoolerNative.GetPrinterNames();
             _nextPrinterRefreshAt = now.Add(PrinterRefreshInterval);
-        }
-
-        var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var successfullyScannedPrinters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var printerName in _printers)
-        {
-            if (!PrintSpoolerNative.TryGetJobs(printerName, out var jobs, out var errorMessage))
+            _printers = PrintSpoolerNative.GetPrinterNames();
+            foreach (var name in _queueErrors.Keys.Except(_printers, StringComparer.OrdinalIgnoreCase).ToArray())
             {
-                _logger.LogDebug("Could not scan print queue {PrinterName}: {ErrorMessage}", printerName, errorMessage);
-                continue;
-            }
-
-            successfullyScannedPrinters.Add(printerName);
-            foreach (var job in jobs)
-            {
-                var key = BuildJobKey(printerName, job.JobId);
-                activeKeys.Add(key);
-                _observedJobs[key] = job with { LastObservedAt = now };
+                _queueErrors.Remove(name);
             }
         }
 
-        foreach (var entry in _observedJobs.ToList())
+        foreach (var queueName in _printers)
         {
-            var disappearedAfterSuccessfulScan =
-                successfullyScannedPrinters.Contains(entry.Value.PrinterName) &&
-                !activeKeys.Contains(entry.Key);
-            var stale = now - entry.Value.LastObservedAt >= StaleJobTimeout;
-            if (!disappearedAfterSuccessfulScan && !stale)
+            stoppingToken.ThrowIfCancellationRequested();
+            if (!PrintSpoolerNative.TryGetJobs(queueName, out var jobs, out var error))
             {
+                if (!_queueErrors.TryGetValue(queueName, out var previousError) || previousError != error)
+                {
+                    _logger.LogWarning("Could not scan print queue {PrinterName}: {ErrorMessage}", queueName, error);
+                    _queueErrors[queueName] = error;
+                }
+
                 continue;
             }
 
-            var audit = BuildAuditRecord(entry.Value, stale);
-            _outbox.Add(audit);
-            _observedJobs.Remove(entry.Key);
-            _logger.LogInformation(
-                "Captured print audit {AuditId}: printer={PrinterName}, user={UserName}, pages={Pages}, color={ColorMode}, status={Status}.",
-                audit.AuditId,
-                audit.PrinterName,
-                audit.UserName,
-                audit.PagesPrinted,
-                audit.ColorMode,
-                audit.Status);
+            _queueErrors.Remove(queueName);
+            lock (_captureLock)
+            {
+                UpdateQueue(queueName, jobs, DateTimeOffset.UtcNow);
+            }
+        }
+
+        lock (_captureLock)
+        {
+            FinalizeQueueJobs(DateTimeOffset.UtcNow);
         }
     }
 
-    private PrintAuditRecordDto BuildAuditRecord(ObservedPrintJob job, bool stale)
+    private void UpdateQueue(string queueName, IReadOnlyList<ObservedPrintJob> jobs, DateTimeOffset now)
     {
-        var status = ClassifyStatus(job.Status, stale);
-        var pages = Math.Max(0, job.PagesPrinted > 0 ? job.PagesPrinted : job.TotalPages);
-        var successfulPages = status == PrintAuditStatus.Completed ? pages : 0;
-        var auditId = BuildAuditId(job);
-        var deviceSnapshot = DeviceSnapshot.Capture();
-
-        return new PrintAuditRecordDto(
-            auditId,
-            _agentId,
-            job.JobId,
-            job.PrinterName,
-            job.UserName,
-            job.DocumentName,
-            job.SubmittedAt,
-            DateTimeOffset.UtcNow,
-            Math.Max(0, job.TotalPages),
-            Math.Max(0, job.PagesPrinted),
-            Math.Max(1, job.Copies),
-            job.DuplexMode,
-            job.ColorMode,
-            job.ColorMode == PrintColorMode.Color ? successfulPages : 0,
-            job.ColorMode == PrintColorMode.Monochrome ? successfulPages : 0,
-            job.ColorMode == PrintColorMode.Unknown ? successfulPages : 0,
-            status)
+        var queueKey = queueName.ToUpperInvariant();
+        var active = new HashSet<QueueJobKey>();
+        var recent = _outbox.CaptureState().RecentJobs;
+        foreach (var job in jobs)
         {
-            HostName = deviceSnapshot.HostName,
-            IpAddress = deviceSnapshot.IpAddress
+            var key = new QueueJobKey(queueKey, job.JobId, job.SubmittedAt);
+            active.Add(key);
+            var reported = _observedJobs.TryGetValue(key, out var previous)
+                ? previous.Reported
+                : recent.Any(item => item.FromEvent &&
+                    job.Matches(item.JobId, item.PrinterName, item.CompletedAt) &&
+                    (item.SubmittedAt is null || item.SubmittedAt == job.SubmittedAt) &&
+                    now - item.CompletedAt <= TimeSpan.FromMinutes(10));
+
+            _observedJobs[key] = new TrackedPrintJob(job, now, null, reported);
+        }
+
+        foreach (var entry in _observedJobs.ToArray())
+        {
+            if (entry.Key.Queue == queueKey && !active.Contains(entry.Key))
+            {
+                _observedJobs[entry.Key] = entry.Value with { MissingSince = entry.Value.MissingSince ?? now };
+            }
+        }
+    }
+
+    private void FinalizeQueueJobs(DateTimeOffset now)
+    {
+        foreach (var (key, tracked) in _observedJobs.ToArray())
+        {
+            var stale = tracked.MissingSince is null && now - tracked.LastSeen >= StaleJobTimeout;
+            if (!stale && (tracked.MissingSince is not DateTimeOffset missing || now - missing < CompletionEventGracePeriod))
+            {
+                continue;
+            }
+
+            if (!tracked.Reported)
+            {
+                var job = tracked.Job;
+                var completedAt = tracked.MissingSince ?? now;
+                var status = ClassifyStatus(job.Status, stale);
+                var audit = BuildAuditRecord(
+                    $"queue|{key.Queue}|{key.JobId}|{key.SubmittedAt:O}",
+                    job.JobId, job.PrinterName, job.UserName, job.DocumentName, job,
+                    job.SubmittedAt ?? tracked.LastSeen, completedAt, job.TotalPages, job.PagesPrinted, status);
+                _outbox.CommitCapture(audit, null, new CapturedPrintJob(
+                    job.JobId, job.QueueName, job.PrinterName, job.SubmittedAt, completedAt, false));
+                LogCapture(audit);
+            }
+
+            _observedJobs.Remove(key);
+        }
+    }
+
+    private async Task MonitorCompletionEventsAsync(CancellationToken stoppingToken)
+    {
+        var initialCursor = new PrintEventCursor(null, DateTimeOffset.UtcNow);
+        var nextChannelCheck = DateTimeOffset.MinValue;
+        var enabled = false;
+        var tryEnable = true;
+        await Task.Yield();
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (now >= nextChannelCheck)
+                {
+                    nextChannelCheck = now.Add(PrinterRefreshInterval);
+                    var firstCheck = tryEnable;
+                    tryEnable = false;
+                    var wasEnabled = enabled;
+                    enabled = PrintCompletionLog.CheckEnabled(firstCheck);
+                    if (!enabled && (firstCheck || wasEnabled))
+                    {
+                        _logger.LogWarning("PrintService Operational log is disabled. Print audit will use queue scans.");
+                    }
+                    else if (enabled && !wasEnabled)
+                    {
+                        _logger.LogInformation("Reading PrintService Operational event 307 for print audit.");
+                    }
+                }
+
+                if (enabled)
+                {
+                    var cursor = _outbox.CaptureState().Cursor;
+                    if (cursor is null)
+                    {
+                        _outbox.CommitCapture(null, initialCursor, null);
+                        cursor = initialCursor;
+                    }
+
+                    foreach (var (next, completion) in PrintCompletionLog.Read(cursor, stoppingToken))
+                    {
+                        lock (_captureLock)
+                        {
+                            CaptureCompletion(next, completion);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is EventLogException or UnauthorizedAccessException or IOException)
+            {
+                _logger.LogWarning(ex, "Could not read PrintService completion events. Print audit will continue scanning queues.");
+                enabled = false;
+                nextChannelCheck = DateTimeOffset.UtcNow.Add(PrinterRefreshInterval);
+            }
+
+            await Task.Delay(PollInterval, stoppingToken);
+        }
+    }
+
+    private void CaptureCompletion(PrintEventCursor cursor, PrintCompletion? completion)
+    {
+        if (completion is null)
+        {
+            _logger.LogWarning("PrintService event 307 record {RecordId} did not contain a valid job and printer.", cursor.RecordId);
+            _outbox.CommitCapture(null, cursor, null);
+            return;
+        }
+
+        var match = _observedJobs
+            .Where(entry => !entry.Value.Reported &&
+                entry.Value.Job.Matches(completion.JobId, completion.PrinterName, cursor.EventAt))
+            .OrderByDescending(entry => entry.Value.Job.SubmittedAt)
+            .FirstOrDefault();
+        var job = match.Value?.Job;
+        var recent = _outbox.CaptureState().RecentJobs;
+        var alreadyCaptured = recent.Any(item =>
+            !item.FromEvent && item.JobId == completion.JobId &&
+            (SamePrinter(item.PrinterName, completion.PrinterName) || SamePrinter(item.QueueName, completion.PrinterName)) &&
+            (job is null || item.SubmittedAt == job.SubmittedAt) &&
+            (item.SubmittedAt is null || item.SubmittedAt <= cursor.EventAt.AddSeconds(1)) &&
+            (item.CompletedAt - cursor.EventAt).Duration() <= TimeSpan.FromMinutes(2));
+        if (alreadyCaptured)
+        {
+            _outbox.CommitCapture(null, cursor, null);
+            return;
+        }
+
+        var pages = Math.Max(0, completion.Pages);
+        var documentName = string.IsNullOrWhiteSpace(job?.DocumentName) ? completion.DocumentName : job.DocumentName;
+        var audit = BuildAuditRecord(
+            $"event307|{cursor.RecordId}|{cursor.EventAt:O}",
+            completion.JobId, completion.PrinterName, completion.UserName, documentName, job,
+            job?.SubmittedAt ?? cursor.EventAt, cursor.EventAt, job?.TotalPages ?? pages,
+            pages > 0 ? pages : job?.PagesPrinted ?? 0, PrintAuditStatus.Completed);
+        _outbox.CommitCapture(audit, cursor, new CapturedPrintJob(
+            audit.JobId, job?.QueueName ?? completion.PrinterName, completion.PrinterName,
+            job?.SubmittedAt, audit.CompletedAt, true));
+        if (match.Value is not null)
+        {
+            _observedJobs[match.Key] = match.Value with { Reported = true };
+        }
+
+        LogCapture(audit);
+    }
+
+    private PrintAuditRecordDto BuildAuditRecord(
+        string sourceId, int jobId, string printerName, string userName, string documentName, ObservedPrintJob? job,
+        DateTimeOffset submittedAt, DateTimeOffset completedAt, int totalPages, int pagesPrinted, PrintAuditStatus status)
+    {
+        var pages = Math.Max(0, pagesPrinted > 0 ? pagesPrinted : totalPages);
+        var successfulPages = status == PrintAuditStatus.Completed ? pages : 0;
+        var auditId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{_agentId}|{sourceId}"))).ToLowerInvariant();
+        var colorMode = job?.ColorMode ?? PrintColorMode.Unknown;
+        var device = DeviceSnapshot.Capture();
+        return new PrintAuditRecordDto(
+            auditId, _agentId, jobId,
+            printerName.Length <= 512 ? printerName : printerName[..512],
+            userName.Length <= 256 ? userName : userName[..256],
+            documentName.Length <= 1024 ? documentName : documentName[..1024],
+            submittedAt, completedAt, Math.Max(0, totalPages), Math.Max(0, pagesPrinted),
+            Math.Clamp(job?.Copies ?? 1, 1, 999), job?.DuplexMode ?? "Unknown", colorMode,
+            colorMode == PrintColorMode.Color ? successfulPages : 0,
+            colorMode == PrintColorMode.Monochrome ? successfulPages : 0,
+            colorMode == PrintColorMode.Unknown ? successfulPages : 0, status)
+        {
+            HostName = device.HostName,
+            IpAddress = device.IpAddress
         };
     }
 
-    private string BuildAuditId(ObservedPrintJob job)
+    private void LogCapture(PrintAuditRecordDto audit)
     {
-        var value = $"{_agentId}|{job.PrinterName}|{job.JobId}|{job.SubmittedAt:O}";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+        _logger.LogInformation(
+            "Captured print audit {AuditId}: printer={PrinterName}, user={UserName}, pages={Pages}, color={ColorMode}, status={Status}.",
+            audit.AuditId, audit.PrinterName, audit.UserName, audit.PagesPrinted, audit.ColorMode, audit.Status);
     }
 
     private static PrintAuditStatus ClassifyStatus(uint status, bool stale)
     {
+        if ((status & PrintSpoolerNative.JobStatusPrinted) != 0)
+        {
+            return PrintAuditStatus.Completed;
+        }
+
         if ((status & (PrintSpoolerNative.JobStatusDeleting | PrintSpoolerNative.JobStatusDeleted)) != 0)
         {
             return PrintAuditStatus.Canceled;
@@ -154,22 +319,39 @@ public sealed class PrintAuditMonitor : BackgroundService
         return PrintAuditStatus.Completed;
     }
 
-    private static string BuildJobKey(string printerName, int jobId) => $"{printerName}\0{jobId}";
+    internal static bool SamePrinter(string left, string right)
+    {
+        var localPrefix = $@"\\{Environment.MachineName}\";
+        left = left.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase) ? left[localPrefix.Length..] : left;
+        right = right.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase) ? right[localPrefix.Length..] : right;
+        return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private readonly record struct QueueJobKey(string Queue, int JobId, DateTimeOffset? SubmittedAt);
+
+    private sealed record TrackedPrintJob(
+        ObservedPrintJob Job, DateTimeOffset LastSeen, DateTimeOffset? MissingSince, bool Reported);
 }
 
 internal sealed record ObservedPrintJob(
     int JobId,
+    string QueueName,
     string PrinterName,
     string UserName,
     string DocumentName,
-    DateTimeOffset SubmittedAt,
+    DateTimeOffset? SubmittedAt,
     int TotalPages,
     int PagesPrinted,
     int Copies,
     string DuplexMode,
     PrintColorMode ColorMode,
-    uint Status,
-    DateTimeOffset LastObservedAt);
+    uint Status)
+{
+    public bool Matches(int jobId, string printerName, DateTimeOffset eventAt) =>
+        JobId == jobId &&
+        (PrintAuditMonitor.SamePrinter(PrinterName, printerName) || PrintAuditMonitor.SamePrinter(QueueName, printerName)) &&
+        (SubmittedAt is null || SubmittedAt <= eventAt.AddSeconds(1));
+}
 
 internal static class PrintSpoolerNative
 {
@@ -182,13 +364,14 @@ internal static class PrintSpoolerNative
 
     public const uint JobStatusError = 0x00000002;
     public const uint JobStatusDeleting = 0x00000004;
+    public const uint JobStatusPrinted = 0x00000080;
     public const uint JobStatusDeleted = 0x00000100;
     public const uint JobStatusBlockedDevQ = 0x00000200;
     public const uint JobStatusUserIntervention = 0x00000400;
 
     public static IReadOnlyList<string> GetPrinterNames()
     {
-        _ = EnumPrinters(
+        var firstResult = EnumPrinters(
             PrinterEnumLocal | PrinterEnumConnections,
             null,
             4,
@@ -196,6 +379,12 @@ internal static class PrintSpoolerNative
             0,
             out var needed,
             out _);
+
+        var firstError = Marshal.GetLastWin32Error();
+        if (!firstResult && (firstError != ErrorInsufficientBuffer || needed == 0))
+        {
+            throw new Win32Exception(firstError, "Failed to enumerate printers.");
+        }
 
         if (needed == 0)
         {
@@ -255,23 +444,12 @@ internal static class PrintSpoolerNative
         {
             var firstResult = EnumJobs(printerHandle, 0, uint.MaxValue, 2, IntPtr.Zero, 0, out var needed, out var returned);
             var firstError = Marshal.GetLastWin32Error();
-            if (firstResult && returned == 0)
+            if (firstResult && needed == 0)
             {
                 return true;
             }
 
-            if (needed == 0)
-            {
-                if (firstError == 0)
-                {
-                    return true;
-                }
-
-                errorMessage = new Win32Exception(firstError).Message;
-                return false;
-            }
-
-            if (!firstResult && firstError != ErrorInsufficientBuffer)
+            if (!firstResult && (firstError != ErrorInsufficientBuffer || needed == 0))
             {
                 errorMessage = new Win32Exception(firstError).Message;
                 return false;
@@ -291,14 +469,15 @@ internal static class PrintSpoolerNative
                 for (var index = 0; index < returned; index++)
                 {
                     var info = Marshal.PtrToStructure<JobInfo2>(IntPtr.Add(buffer, index * itemSize));
-                    var printer = Marshal.PtrToStringUni(info.PrinterName) ?? printerName;
+                    var printer = Marshal.PtrToStringUni(info.PrinterName);
                     var user = Marshal.PtrToStringUni(info.UserName) ?? "";
                     var document = Marshal.PtrToStringUni(info.Document) ?? "";
                     var (copies, duplex, color) = ReadDevMode(info.DevMode);
 
                     result.Add(new ObservedPrintJob(
                         (int)info.JobId,
-                        printer,
+                        printerName,
+                        string.IsNullOrWhiteSpace(printer) ? printerName : printer,
                         user,
                         document.Length <= 1024 ? document : document[..1024],
                         ConvertSubmittedTime(info.Submitted),
@@ -307,8 +486,7 @@ internal static class PrintSpoolerNative
                         copies,
                         duplex,
                         color,
-                        info.Status,
-                        DateTimeOffset.UtcNow));
+                        info.Status));
                 }
 
                 jobs = result;
@@ -362,23 +540,23 @@ internal static class PrintSpoolerNative
         }
     }
 
-    private static DateTimeOffset ConvertSubmittedTime(SystemTime value)
+    private static DateTimeOffset? ConvertSubmittedTime(SystemTime value)
     {
         try
         {
-            var localTime = new DateTime(
+            return new DateTimeOffset(
                 value.Year,
                 value.Month,
                 value.Day,
                 value.Hour,
                 value.Minute,
                 value.Second,
-                DateTimeKind.Local);
-            return new DateTimeOffset(localTime).ToUniversalTime();
+                value.Milliseconds,
+                TimeSpan.Zero);
         }
         catch (ArgumentOutOfRangeException)
         {
-            return DateTimeOffset.UtcNow;
+            return null;
         }
     }
 
