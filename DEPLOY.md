@@ -157,7 +157,7 @@ Remote upgrade uses the same `LanAgentSetup.exe` installer as a normal installat
 7. After restart, the new Agent reports `Succeeded` or `Failed` to the server.
 
 Server-side release metadata, packages, and assignment state are stored under `server\agent-updates`.
-The upload endpoint accepts packages up to 500 MB. The console reads the installer product version. The server checks it again and rejects conflicting versions, including previously stored packages with inconsistent metadata. Replacing the package supersedes unfinished assignments.
+The upload endpoint accepts packages up to 500 MB. The console previews the version and uploads only the installer. The server derives the release version from the uploaded file and ignores any version query parameter from older consoles. It also checks previously stored packages for inconsistent metadata. Replacing the package supersedes unfinished assignments.
 
 Offline devices wait for reconnection. Agents older than 1.1 require a manual upgrade. Online devices have five minutes to respond and each active stage has thirty minutes to report progress. Retry a failed, timed out or superseded assignment from the task list to send the current release. Registration and heartbeat versions confirm completion after restart.
 

@@ -52,7 +52,6 @@ app.MapGet("/api/agent-updates/latest", async (AgentUpdateService updates, Cance
 });
 
 app.MapPost("/api/agent-updates/package", async (
-    string? version,
     HttpRequest request,
     AgentUpdateService updates,
     CancellationToken cancellationToken) =>
@@ -65,7 +64,7 @@ app.MapPost("/api/agent-updates/package", async (
 
     try
     {
-        var release = await updates.PublishAsync(request.Body, version, cancellationToken);
+        var release = await updates.PublishAsync(request.Body, cancellationToken);
         return Results.Ok(release);
     }
     catch (Exception ex) when (ex is InvalidOperationException or IOException)

@@ -5,6 +5,7 @@
 #define ServerServiceName "LanAdminServer"
 
 [Setup]
+SetupIconFile=..\..\assets\LanAdmin.ico
 AppId={{F51000B5-9E7B-4AA0-86FB-3799C5C7D50A}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}

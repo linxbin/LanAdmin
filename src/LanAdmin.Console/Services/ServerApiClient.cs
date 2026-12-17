@@ -140,13 +140,13 @@ public sealed class ServerApiClient
         response.EnsureSuccessStatusCode();
     }
 
-    public async Task<AgentUpdateReleaseDto> UploadAgentUpdatePackageAsync(string path, string version)
+    public async Task<AgentUpdateReleaseDto> UploadAgentUpdatePackageAsync(string path)
     {
         await using var stream = File.OpenRead(path);
         using var content = new StreamContent(stream);
         content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
         using var response = await _httpClient.PostAsync(
-            $"/api/agent-updates/package?version={Uri.EscapeDataString(version)}",
+            "/api/agent-updates/package",
             content);
         await CheckUpdateResponseAsync(response);
 

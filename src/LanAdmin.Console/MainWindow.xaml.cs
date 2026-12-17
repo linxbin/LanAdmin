@@ -861,7 +861,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var release = await _apiClient.UploadAgentUpdatePackageAsync(dialog.FileName, version);
+            var release = await _apiClient.UploadAgentUpdatePackageAsync(dialog.FileName);
             await RefreshAgentUpdateStateAsync();
             MessageBox.Show(
                 this,

@@ -28,7 +28,6 @@ public sealed class AgentUpdateService
 
     public async Task<AgentUpdateReleaseDto> PublishAsync(
         Stream source,
-        string? version,
         CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_storageDirectory);
@@ -37,10 +36,6 @@ public sealed class AgentUpdateService
         {
             var (sizeBytes, sha256) = await CopyPackageAsync(source, tempPath, cancellationToken);
             var detected = AgentPackageVersion.Read(tempPath);
-            if (!string.IsNullOrWhiteSpace(version) && AgentPackageVersion.Normalize(version) != detected)
-            {
-                throw new InvalidOperationException($"填写的版本 {version} 与安装包版本 {detected} 不一致。");
-            }
 
             await _gate.WaitAsync(cancellationToken);
             try

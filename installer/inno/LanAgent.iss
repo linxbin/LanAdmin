@@ -6,6 +6,8 @@
 #define AgentServiceName "LanAgent"
 
 [Setup]
+SetupIconFile=..\..\assets\LanAdmin.ico
+UninstallDisplayIcon={app}\LanAgent.exe
 AppId={{A46A3B18-59C7-4E24-A3E5-0A7531E15F22}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}

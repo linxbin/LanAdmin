@@ -1,0 +1,114 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Style TargetType="DataGrid">
+        <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+        <Setter Property="Background" Value="{DynamicResource Surface}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource Line}" />
+        <Setter Property="GridLinesVisibility" Value="Horizontal" />
+        <Setter Property="MinRowHeight" Value="32" />
+        <Setter Property="ColumnHeaderHeight" Value="32" />
+    </Style>
+    <Style TargetType="DataGridColumnHeader">
+        <Setter Property="Background" Value="{DynamicResource CanvasBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="6,0" />
+        <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+    <Style TargetType="DataGridCell">
+        <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="DataGridCell">
+                    <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                            Background="{TemplateBinding Background}" Padding="3,0" ClipToBounds="True">
+                        <ContentPresenter VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=DataGridRow}}" Value="True">
+                <Setter Property="Background" Value="{DynamicResource Soft}" />
+            </DataTrigger>
+            <Trigger Property="IsSelected" Value="True">
+                <Setter Property="Background" Value="{DynamicResource Selection}" />
+                <Setter Property="Foreground" Value="{DynamicResource AccentDark}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <DataTemplate x:Key="DeviceStatus">
+        <StackPanel Orientation="Horizontal">
+            <Ellipse Width="7" Height="7" Margin="3,0,6,0" Fill="#94A3B8" x:Name="Dot" />
+            <TextBlock Text="{Binding StatusDisplay}" />
+        </StackPanel>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="在线">
+                <Setter TargetName="Dot" Property="Fill" Value="#16A34A" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+    <DataTemplate x:Key="StatusBadge">
+        <Border x:Name="Badge" Padding="6,2" CornerRadius="5" HorizontalAlignment="Left"
+                Background="{DynamicResource CanvasBrush}" TextElement.Foreground="{DynamicResource Muted}">
+            <TextBlock Text="{Binding StatusDisplay}" />
+        </Border>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="已完成">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource SuccessTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Success}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="升级成功">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource SuccessTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Success}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="已是最新">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource SuccessTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Success}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="等待上线">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WarningTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Warning}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="等待响应">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WarningTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Warning}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="不支持升级">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource WarningTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Warning}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="失败">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource DangerTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Danger}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="升级失败">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource DangerTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Danger}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="执行超时">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource DangerTint}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource Danger}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="正在下载">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource Selection}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource AccentDark}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="正在安装">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource Selection}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource AccentDark}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding StatusDisplay}" Value="正在校验">
+                <Setter TargetName="Badge" Property="Background" Value="{DynamicResource Selection}" />
+                <Setter TargetName="Badge" Property="TextElement.Foreground" Value="{DynamicResource AccentDark}" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+</ResourceDictionary>
