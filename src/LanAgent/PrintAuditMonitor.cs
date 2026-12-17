@@ -34,7 +34,9 @@ public sealed class PrintAuditMonitor : BackgroundService
         _logger.LogInformation("Print audit monitoring started.");
         await Task.WhenAll(
             Task.Run(() => MonitorQueuesAsync(stoppingToken), stoppingToken),
-            MonitorCompletionEventsAsync(stoppingToken));
+            MonitorCompletionEventsAsync(stoppingToken),
+            MonitorQueueCompletionsAsync(stoppingToken),
+            new SessionPrintMonitor(_logger).MonitorAsync(ReceiveSessionSnapshot, EndSession, stoppingToken));
     }
 
     private async Task MonitorQueuesAsync(CancellationToken stoppingToken)
@@ -70,7 +72,16 @@ public sealed class PrintAuditMonitor : BackgroundService
         if (now >= _nextPrinterRefreshAt)
         {
             _nextPrinterRefreshAt = now.Add(PrinterRefreshInterval);
-            _printers = PrintSpoolerNative.GetPrinterNames();
+            var printers = PrintSpoolerNative.GetPrinterNames();
+            lock (_captureLock)
+            {
+                foreach (var removed in _printers.Except(printers, StringComparer.OrdinalIgnoreCase))
+                {
+                    RemoveQueueSource(0, NormalizeQueueName(removed), now);
+                }
+            }
+
+            _printers = printers;
             foreach (var name in _queueErrors.Keys.Except(_printers, StringComparer.OrdinalIgnoreCase).ToArray())
             {
                 _queueErrors.Remove(name);
@@ -94,19 +105,76 @@ public sealed class PrintAuditMonitor : BackgroundService
             _queueErrors.Remove(queueName);
             lock (_captureLock)
             {
-                UpdateQueue(queueName, jobs, DateTimeOffset.UtcNow);
+                UpdateQueue(queueName, jobs, DateTimeOffset.UtcNow, source: 0);
             }
-        }
-
-        lock (_captureLock)
-        {
-            FinalizeQueueJobs(DateTimeOffset.UtcNow);
         }
     }
 
-    private void UpdateQueue(string queueName, IReadOnlyList<ObservedPrintJob> jobs, DateTimeOffset now)
+    private void ReceiveSessionSnapshot(uint sessionId, SessionQueueSnapshot snapshot)
     {
-        var queueKey = queueName.ToUpperInvariant();
+        lock (_captureLock)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (snapshot.Removed)
+            {
+                RemoveQueueSource(sessionId, NormalizeQueueName(snapshot.QueueName!), now);
+            }
+            else
+            {
+                UpdateQueue(snapshot.QueueName!, snapshot.Jobs, now, sessionId);
+            }
+        }
+    }
+
+    private void EndSession(uint sessionId)
+    {
+        lock (_captureLock)
+        {
+            RemoveQueueSource(sessionId, null, DateTimeOffset.UtcNow);
+        }
+    }
+
+    private void RemoveQueueSource(uint source, string? queueKey, DateTimeOffset now)
+    {
+        foreach (var (key, tracked) in _observedJobs.ToArray())
+        {
+            if ((queueKey is null || key.Queue == queueKey) && tracked.VisibleTo.Remove(source) &&
+                tracked.VisibleTo.Count == 0 && (tracked.Job.Status & PrintSpoolerNative.JobStatusPrinted) != 0)
+            {
+                _observedJobs[key] = tracked with { MissingSince = tracked.MissingSince ?? now };
+            }
+        }
+    }
+
+    private async Task MonitorQueueCompletionsAsync(CancellationToken stoppingToken)
+    {
+        var failed = false;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await Task.Delay(PollInterval, stoppingToken);
+            try
+            {
+                lock (_captureLock)
+                {
+                    FinalizeQueueJobs(DateTimeOffset.UtcNow);
+                }
+
+                failed = false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!failed)
+                {
+                    _logger.LogWarning(ex, "Could not save completed print jobs. The Agent will retry.");
+                    failed = true;
+                }
+            }
+        }
+    }
+
+    private void UpdateQueue(string queueName, IReadOnlyList<ObservedPrintJob> jobs, DateTimeOffset now, uint source)
+    {
+        var queueKey = NormalizeQueueName(queueName);
         var active = new HashSet<QueueJobKey>();
         var recent = _outbox.CaptureState().RecentJobs;
         foreach (var job in jobs)
@@ -120,21 +188,38 @@ public sealed class PrintAuditMonitor : BackgroundService
                     (item.SubmittedAt is null || item.SubmittedAt == job.SubmittedAt) &&
                     now - item.CompletedAt <= TimeSpan.FromMinutes(10));
 
-            _observedJobs[key] = new TrackedPrintJob(job, now, null, reported);
+            var visibleTo = previous?.VisibleTo ?? [];
+            visibleTo.Add(source);
+            var latest = previous is null ? job : MergeJobDetails(previous.Job, job);
+            _observedJobs[key] = new TrackedPrintJob(latest, now, null, reported, visibleTo);
         }
 
         foreach (var entry in _observedJobs.ToArray())
         {
-            if (entry.Key.Queue == queueKey && !active.Contains(entry.Key))
+            if (entry.Key.Queue == queueKey && !active.Contains(entry.Key) &&
+                entry.Value.VisibleTo.Remove(source) && entry.Value.VisibleTo.Count == 0)
             {
                 _observedJobs[entry.Key] = entry.Value with { MissingSince = entry.Value.MissingSince ?? now };
             }
         }
     }
 
+    private static ObservedPrintJob MergeJobDetails(ObservedPrintJob previous, ObservedPrintJob current) =>
+        current with
+        {
+            TotalPages = Math.Max(previous.TotalPages, current.TotalPages),
+            PagesPrinted = Math.Max(previous.PagesPrinted, current.PagesPrinted),
+            DocumentName = string.IsNullOrWhiteSpace(current.DocumentName) ? previous.DocumentName : current.DocumentName,
+            UserName = string.IsNullOrWhiteSpace(current.UserName) ? previous.UserName : current.UserName,
+            Copies = Math.Max(previous.Copies, current.Copies),
+            ColorMode = current.ColorMode == PrintColorMode.Unknown ? previous.ColorMode : current.ColorMode,
+            DuplexMode = current.DuplexMode == "Unknown" ? previous.DuplexMode : current.DuplexMode,
+            Status = current.Status | (previous.Status & PrintSpoolerNative.JobStatusPrinted)
+        };
+
     private void FinalizeQueueJobs(DateTimeOffset now)
     {
-        foreach (var (key, tracked) in _observedJobs.ToArray())
+            foreach (var (key, tracked) in _observedJobs.ToArray())
         {
             var stale = tracked.MissingSince is null && now - tracked.LastSeen >= StaleJobTimeout;
             if (!stale && (tracked.MissingSince is not DateTimeOffset missing || now - missing < CompletionEventGracePeriod))
@@ -319,18 +404,20 @@ public sealed class PrintAuditMonitor : BackgroundService
         return PrintAuditStatus.Completed;
     }
 
-    internal static bool SamePrinter(string left, string right)
-    {
-        var localPrefix = $@"\\{Environment.MachineName}\";
-        left = left.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase) ? left[localPrefix.Length..] : left;
-        right = right.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase) ? right[localPrefix.Length..] : right;
-        return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-    }
+    private static readonly string LocalPrinterPrefix = $@"\\{Environment.MachineName}\";
+
+    internal static bool SamePrinter(string left, string right) =>
+        NormalizeQueueName(left) == NormalizeQueueName(right);
+
+    private static string NormalizeQueueName(string name) =>
+        (name.StartsWith(LocalPrinterPrefix, StringComparison.OrdinalIgnoreCase)
+            ? name[LocalPrinterPrefix.Length..]
+            : name).ToUpperInvariant();
 
     private readonly record struct QueueJobKey(string Queue, int JobId, DateTimeOffset? SubmittedAt);
 
     private sealed record TrackedPrintJob(
-        ObservedPrintJob Job, DateTimeOffset LastSeen, DateTimeOffset? MissingSince, bool Reported);
+        ObservedPrintJob Job, DateTimeOffset LastSeen, DateTimeOffset? MissingSince, bool Reported, HashSet<uint> VisibleTo);
 }
 
 internal sealed record ObservedPrintJob(

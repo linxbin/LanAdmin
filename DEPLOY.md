@@ -163,9 +163,11 @@ The current implementation verifies transport size and SHA-256 integrity. Before
 
 ## Print Audit
 
-The Agent scans the Windows print queues it can open and reads completion event 307 from the local `Microsoft-Windows-PrintService/Operational` log. It attempts to enable this log at service startup and continues using queue scans if the log is unavailable. The first event read starts at service startup. Subsequent starts resume from the saved position while events remain in the Windows log.
+The Agent scans queues as a Windows service and also launches a collector in each active Windows user session, including RDP sessions. Session collectors see printer connections available to the signed-in user. They send queue observations to the service, which merges observations of the same job and uploads the audit record.
 
-Event 307 captures short jobs and jobs in redirected queues when the Windows instance running the Agent logs the event. Queue observations supply additional driver settings when they match the event. If a redirection product logs the job only on the client or a separate print server, the Agent in the virtual desktop cannot see that event. Use the Agent log to check whether event collection is active or a queue cannot be opened.
+The Agent also reads completion event 307 from the local `Microsoft-Windows-PrintService/Operational` log. It attempts to enable this log at service startup and continues using queue scans if the log is unavailable. The first event read starts at service startup. Subsequent starts resume from the saved position while events remain in the Windows log.
+
+Event 307 captures short jobs and jobs in redirected queues when the Windows instance running the Agent logs the event. Queue observations supply additional driver settings when they match the event. If a redirection product exposes neither a Windows queue nor a completion event in the virtual desktop, collect on the Windows endpoint or print server that processes the job. The Agent log reports which sessions connected, how many queues each session sees, and any queue access failures.
 
 Print audit records report:
 

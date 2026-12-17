@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace LanAgent;
 
@@ -31,7 +33,8 @@ internal static class NotifierProcessManager
 
         try
         {
-            LaunchNotifier(sessionId);
+            using var token = SessionProcessLauncher.GetToken(sessionId);
+            using var process = SessionProcessLauncher.Start(token, "--notifier");
         }
         catch (Exception ex)
         {
@@ -39,21 +42,34 @@ internal static class NotifierProcessManager
         }
     }
 
-    private static void LaunchNotifier(uint sessionId)
+    private static class NativeMethods
     {
-        if (string.IsNullOrWhiteSpace(Environment.ProcessPath))
+        [DllImport("kernel32.dll")]
+        public static extern uint WTSGetActiveConsoleSessionId();
+    }
+}
+
+internal static class SessionProcessLauncher
+{
+    public static SafeAccessTokenHandle GetToken(uint sessionId)
+    {
+        if (!NativeMethods.WTSQueryUserToken(sessionId, out var token))
         {
-            return;
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to query the session user token.");
         }
 
-        if (!NativeMethods.WTSQueryUserToken(sessionId, out var userToken))
+        return token;
+    }
+
+    public static SessionProcess Start(SafeAccessTokenHandle userToken, string arguments)
+    {
+        var executable = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(executable))
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to query active user token.");
+            throw new InvalidOperationException("Agent executable path is unavailable.");
         }
 
         IntPtr environmentBlock = IntPtr.Zero;
-        IntPtr processHandle = IntPtr.Zero;
-        IntPtr threadHandle = IntPtr.Zero;
 
         try
         {
@@ -68,13 +84,12 @@ internal static class NotifierProcessManager
                 Desktop = @"winsta0\default"
             };
 
-            var processInfo = new NativeMethods.ProcessInformation();
-            var commandLine = $"\"{Environment.ProcessPath}\" --notifier";
-            var workingDirectory = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+            var commandLine = new StringBuilder($"\"{executable}\" {arguments}");
+            var workingDirectory = Path.GetDirectoryName(executable) ?? AppContext.BaseDirectory;
 
             if (!NativeMethods.CreateProcessAsUser(
                     userToken,
-                    null,
+                    executable,
                     commandLine,
                     IntPtr.Zero,
                     IntPtr.Zero,
@@ -83,13 +98,13 @@ internal static class NotifierProcessManager
                     environmentBlock,
                     workingDirectory,
                     ref startupInfo,
-                    out processInfo))
+                    out var processInfo))
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to create notifier process.");
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to create process in the user session.");
             }
 
-            processHandle = processInfo.Process;
-            threadHandle = processInfo.Thread;
+            NativeMethods.CloseHandle(processInfo.Thread);
+            return new SessionProcess(processInfo.ProcessId, new SafeProcessHandle(processInfo.Process, ownsHandle: true));
         }
         finally
         {
@@ -97,19 +112,14 @@ internal static class NotifierProcessManager
             {
                 NativeMethods.DestroyEnvironmentBlock(environmentBlock);
             }
-
-            if (processHandle != IntPtr.Zero)
-            {
-                NativeMethods.CloseHandle(processHandle);
-            }
-
-            if (threadHandle != IntPtr.Zero)
-            {
-                NativeMethods.CloseHandle(threadHandle);
-            }
-
-            NativeMethods.CloseHandle(userToken);
         }
+    }
+
+    internal sealed record SessionProcess(int Id, SafeProcessHandle Handle) : IDisposable
+    {
+        public void Terminate() => NativeMethods.TerminateProcess(Handle, 0);
+
+        public void Dispose() => Handle.Dispose();
     }
 
     private static class NativeMethods
@@ -117,16 +127,13 @@ internal static class NotifierProcessManager
         public const uint CreateNoWindow = 0x08000000;
         public const uint CreateUnicodeEnvironment = 0x00000400;
 
-        [DllImport("kernel32.dll", SetLastError = false)]
-        public static extern uint WTSGetActiveConsoleSessionId();
-
         [DllImport("wtsapi32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool WTSQueryUserToken(uint sessionId, out IntPtr token);
+        public static extern bool WTSQueryUserToken(uint sessionId, out SafeAccessTokenHandle token);
 
         [DllImport("userenv.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool CreateEnvironmentBlock(out IntPtr environment, IntPtr token, bool inherit);
+        public static extern bool CreateEnvironmentBlock(out IntPtr environment, SafeAccessTokenHandle token, bool inherit);
 
         [DllImport("userenv.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -135,9 +142,9 @@ internal static class NotifierProcessManager
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool CreateProcessAsUser(
-            IntPtr token,
+            SafeAccessTokenHandle token,
             string? applicationName,
-            string commandLine,
+            StringBuilder commandLine,
             IntPtr processAttributes,
             IntPtr threadAttributes,
             bool inheritHandles,
@@ -150,6 +157,10 @@ internal static class NotifierProcessManager
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool TerminateProcess(SafeProcessHandle process, uint exitCode);
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct StartupInfo

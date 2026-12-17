@@ -7,6 +7,12 @@ internal static class Program
     [STAThread]
     private static async Task Main(string[] args)
     {
+        if (args is ["--print-session", var pipeName])
+        {
+            await SessionPrintMonitor.RunCollectorAsync(pipeName);
+            return;
+        }
+
         if (args.Any(arg => string.Equals(arg, "--notifier", StringComparison.OrdinalIgnoreCase)))
         {
             AgentNotifierApplication.Run();
