@@ -2,7 +2,7 @@ param(
     [string]$Configuration = "Release",
     [int]$HeartbeatSeconds = 30,
     [string]$ServerBaseUrl = "http://127.0.0.1:5000",
-    [string]$Version = "1.2.2",
+    [string]$Version = "1.2.6",
     [string]$RuntimeIdentifier = "win-x64",
     [string]$SetupWorkerRuntimeIdentifier = "win-x64"
 )

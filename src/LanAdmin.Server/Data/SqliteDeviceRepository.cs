@@ -221,6 +221,7 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
             """
             UPDATE Devices
             SET IpAddress = $ipAddress,
+                AgentVersion = COALESCE($heartbeatVersion, AgentVersion),
                 CurrentUser = $currentUser,
                 Status = $status,
                 LastSeenAt = $lastSeenAt,
@@ -230,6 +231,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
             """;
         update.Parameters.AddWithValue("$agentId", message.AgentId);
         update.Parameters.AddWithValue("$ipAddress", message.IpAddress);
+        update.Parameters.AddWithValue("$heartbeatVersion", string.IsNullOrWhiteSpace(message.AgentVersion)
+            ? DBNull.Value : message.AgentVersion);
         update.Parameters.AddWithValue("$currentUser", message.CurrentUser);
         update.Parameters.AddWithValue("$status", (int)DeviceStatus.Online);
         update.Parameters.AddWithValue("$lastSeenAt", now.ToString("O"));

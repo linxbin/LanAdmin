@@ -36,7 +36,8 @@ public sealed record AgentHeartbeatMessage(
     string IpAddress,
     string CurrentUser,
     long UptimeSeconds,
-    DateTimeOffset ReportedAt);
+    DateTimeOffset ReportedAt,
+    string? AgentVersion = null);
 
 public sealed record AgentConfigurationMessage(
     string AgentId,

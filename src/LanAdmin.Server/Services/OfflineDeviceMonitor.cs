@@ -7,14 +7,17 @@ public sealed class OfflineDeviceMonitor : BackgroundService
 {
     private readonly IDeviceRepository _repository;
     private readonly AgentOptions _options;
+    private readonly AgentUpdateService _updates;
     private readonly ILogger<OfflineDeviceMonitor> _logger;
 
     public OfflineDeviceMonitor(
         IDeviceRepository repository,
+        AgentUpdateService updates,
         IOptions<AgentOptions> options,
         ILogger<OfflineDeviceMonitor> logger)
     {
         _repository = repository;
+        _updates = updates;
         _options = options.Value;
         _logger = logger;
     }
@@ -27,6 +30,7 @@ public sealed class OfflineDeviceMonitor : BackgroundService
             {
                 var threshold = DateTimeOffset.UtcNow.AddSeconds(-_options.OfflineThresholdSeconds);
                 var marked = await _repository.MarkOfflineDevicesAsync(threshold, stoppingToken);
+                await _updates.ReconcileAsync(stoppingToken);
                 if (marked > 0)
                 {
                     _logger.LogInformation("Marked {Count} devices offline.", marked);

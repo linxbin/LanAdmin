@@ -120,15 +120,15 @@ dotnet build LanAdmin.sln
 
    ```powershell
    .\scripts\build-inno-agent.ps1 `
-     -Version "1.2.2" `
+     -Version "1.2.6" `
      -ServerBaseUrl "http://192.168.1.10:5000"
    ```
 
-2. 在 Console 的“Agent 升级”区域填写版本并上传 `artifacts\installer\LanAgentSetup.exe`。
+2. 在 Console 的“Agent 升级”区域点击“选择升级包…”，确认自动识别的版本后发布 `artifacts\installer\LanAgentSetup.exe`。
 3. 在设备列表中勾选目标设备，点击“推送到选中设备”。
 4. Agent 会下载并校验 SHA-256，静默安装后重启服务并回报执行状态。
 
-升级任务由 Server 持久化，离线终端重新连接后也会收到任务。升级安装会保留终端现有的 `appsettings.json`。
+服务端核对安装包版本。离线设备显示“等待上线”，上线后检查版本。在线 5 分钟未响应或执行阶段 30 分钟无进展会超时。选中失败、超时或失效的任务，点击“重新推送”即可下发当前发布版本。低于 1.1 的 Agent 需要手动安装新版。升级安装会保留终端现有的 `appsettings.json`。
 
 > 构建产物为 `win-x64` 自包含发布，目标机器无需安装 .NET 运行时。
 

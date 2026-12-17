@@ -63,14 +63,9 @@ app.MapPost("/api/agent-updates/package", async (
         requestSizeFeature.MaxRequestBodySize = 500L * 1024 * 1024;
     }
 
-    if (string.IsNullOrWhiteSpace(version))
-    {
-        return Results.BadRequest("Agent version is required.");
-    }
-
     try
     {
-        var release = await updates.PublishAsync(request.Body, version.Trim(), cancellationToken);
+        var release = await updates.PublishAsync(request.Body, version, cancellationToken);
         return Results.Ok(release);
     }
     catch (Exception ex) when (ex is InvalidOperationException or IOException)
@@ -186,9 +181,9 @@ app.MapPost("/api/devices/request-agent-update-batch", async (
 
     try
     {
-        var commands = await updates.RequestUpdatesAsync(request.AgentIds, cancellationToken);
+        var batch = await updates.RequestUpdatesAsync(request.AgentIds, cancellationToken);
         var onlineNotificationCount = 0;
-        foreach (var command in commands)
+        foreach (var command in batch.Commands)
         {
             if (await connections.SendAgentUpdateAsync(command.AgentId, command, cancellationToken))
             {
@@ -196,8 +191,7 @@ app.MapPost("/api/devices/request-agent-update-batch", async (
             }
         }
 
-        var version = commands.FirstOrDefault()?.Release.Version ?? "";
-        return Results.Ok(new BatchRequestAgentUpdateResult(commands.Count, onlineNotificationCount, version));
+        return Results.Ok(new BatchRequestAgentUpdateResult(batch.Count, onlineNotificationCount, batch.Version));
     }
     catch (InvalidOperationException ex)
     {
@@ -468,6 +462,7 @@ app.Map("/ws/agent", async context =>
 
     var buffer = new byte[16 * 1024];
     string? connectedAgentId = null;
+    string? connectedVersion = null;
 
     try
     {
@@ -495,10 +490,11 @@ app.Map("/ws/agent", async context =>
                         if (message is not null)
                         {
                             connectedAgentId = message.AgentId;
+                            connectedVersion = message.AgentVersion;
                             connections.Bind(message.AgentId, webSocket);
                             await repository.UpsertRegistrationAsync(message, context.RequestAborted);
                             await SendAgentConfigurationAsync(connections, repository, message.AgentId, context.RequestAborted);
-                            await SendPendingAgentUpdateAsync(updates, connections, message.AgentId, context.RequestAborted);
+                            await SendPendingAgentUpdateAsync(updates, connections, message.AgentId, connectedVersion, context.RequestAborted);
                         }
 
                         break;
@@ -511,8 +507,12 @@ app.Map("/ws/agent", async context =>
                             connectedAgentId ??= message.AgentId;
                             connections.Bind(message.AgentId, webSocket);
                             await repository.RecordHeartbeatAsync(message, context.RequestAborted);
+                            if (!string.IsNullOrWhiteSpace(message.AgentVersion))
+                            {
+                                connectedVersion = message.AgentVersion;
+                            }
                             await SendAgentConfigurationAsync(connections, repository, message.AgentId, context.RequestAborted);
-                            await SendPendingAgentUpdateAsync(updates, connections, message.AgentId, context.RequestAborted);
+                            await SendPendingAgentUpdateAsync(updates, connections, message.AgentId, connectedVersion, context.RequestAborted);
                         }
 
                         break;
@@ -636,9 +636,10 @@ static async Task SendPendingAgentUpdateAsync(
     AgentUpdateService updates,
     AgentConnectionRegistry connections,
     string agentId,
+    string? agentVersion,
     CancellationToken cancellationToken)
 {
-    var command = await updates.GetPendingCommandAsync(agentId, cancellationToken);
+    var command = await updates.GetPendingCommandAsync(agentId, agentVersion, cancellationToken);
     if (command is not null)
     {
         await connections.SendAgentUpdateAsync(agentId, command, cancellationToken);

@@ -272,37 +272,42 @@
                     <GroupBox Margin="0,0,0,12"
                               Header="Agent 升级">
                         <StackPanel Margin="8">
-                            <TextBlock x:Name="LatestAgentUpdateTextBlock"
+                            <TextBlock x:Name="LatestAgentUpdateTextBlock" TextWrapping="Wrap"
                                        Margin="0,0,0,8"
                                        Foreground="#4B5563"
                                        Text="尚未发布升级包" />
-
-                            <TextBlock Margin="0,0,0,4" Text="发布版本" />
-                            <TextBox x:Name="AgentUpdateVersionTextBox"
-                                     Margin="0,0,0,8"
-                                     Text="1.2.2" />
 
                             <StackPanel Margin="0,0,0,8" Orientation="Horizontal">
                                 <Button Width="120"
                                         Margin="0,0,8,0"
                                         Click="UploadAgentUpdateButton_Click"
-                                        Content="上传升级包" />
+                                        Content="选择升级包…" />
                                 <Button Width="150"
                                         Click="RequestAgentUpdateButton_Click"
-                                        Content="推送到选中设备" />
+                                        Content="推送到选中设备" x:Name="PushAgentUpdateButton" IsEnabled="False" />
                             </StackPanel>
 
-                            <TextBlock Margin="0,0,0,6" Text="最近升级任务" />
-                            <DataGrid x:Name="AgentUpdateStatusDataGrid"
+                            <DockPanel Margin="0,0,0,6">
+                                <Button DockPanel.Dock="Right" Content="重新推送" Padding="8,3"
+                                        Click="RetryAgentUpdateButton_Click" />
+                                <TextBlock Text="升级任务" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <DataGrid x:Name="AgentUpdateStatusDataGrid" SelectionMode="Single" SelectedValuePath="AgentId"
                                       Height="150"
                                       AutoGenerateColumns="False"
                                       IsReadOnly="True"
                                       HeadersVisibility="Column">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Binding="{Binding AgentId}" Header="Agent ID" Width="110" />
-                                    <DataGridTextColumn Binding="{Binding TargetVersion}" Header="版本" Width="70" />
+                                    <DataGridTextColumn Binding="{Binding DeviceName}" Header="设备" Width="*" MinWidth="90" />
+                                    <DataGridTextColumn Binding="{Binding TargetVersion}" Header="目标版本" Width="66" />
                                     <DataGridTextColumn Binding="{Binding StatusDisplay}" Header="状态" Width="90" />
-                                    <DataGridTextColumn Binding="{Binding ErrorMessage}" Header="错误" Width="*" />
+                                    <DataGridTemplateColumn Header="说明" Width="1.3*" MinWidth="90">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding ErrorMessage}" TextWrapping="Wrap" Margin="3" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </StackPanel>

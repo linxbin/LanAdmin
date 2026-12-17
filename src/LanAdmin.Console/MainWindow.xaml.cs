@@ -523,14 +523,19 @@ public partial class MainWindow : Window
     private async Task RefreshAgentUpdateStateAsync()
     {
         var release = await _apiClient.GetLatestAgentUpdateAsync();
-        LatestAgentUpdateTextBlock.Text = release is null
+        PushAgentUpdateButton.IsEnabled = release is { PackageError: null };
+        LatestAgentUpdateTextBlock.Text = release?.PackageError ?? (release is null
             ? "尚未发布升级包"
-            : $"当前发布版本: {release.Version} | {release.SizeBytes / 1024d / 1024d:F1} MB | SHA-256: {release.Sha256[..Math.Min(12, release.Sha256.Length)]}...";
+            : $"当前发布版本: {release.Version} | {release.SizeBytes / 1024d / 1024d:F1} MB | SHA-256: {release.Sha256[..Math.Min(12, release.Sha256.Length)]}...");
 
         var assignments = await _apiClient.GetAgentUpdateStatusesAsync();
+        var names = _allDevices.ToDictionary(device => device.AgentId, device => device.HostName, StringComparer.OrdinalIgnoreCase);
+        var selectedId = AgentUpdateStatusDataGrid.SelectedValue;
         ReplaceItems(
             _agentUpdateAssignments,
-            assignments.Take(100).Select(assignment => new AgentUpdateAssignmentRowViewModel(assignment)));
+            assignments.Select(assignment => new AgentUpdateAssignmentRowViewModel(
+                assignment, names.GetValueOrDefault(assignment.AgentId, assignment.AgentId))));
+        AgentUpdateStatusDataGrid.SelectedValue = selectedId;
     }
 
     private async Task RefreshPrintAuditAsync()
@@ -834,13 +839,6 @@ public partial class MainWindow : Window
 
     private async void UploadAgentUpdateButton_Click(object sender, RoutedEventArgs e)
     {
-        var version = AgentUpdateVersionTextBox.Text.Trim();
-        if (!Version.TryParse(version, out _))
-        {
-            MessageBox.Show(this, "请输入有效版本号，例如 1.1.0。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
         var dialog = new OpenFileDialog
         {
             Filter = "LanAgent 安装包|*.exe|所有文件|*.*",
@@ -854,6 +852,15 @@ public partial class MainWindow : Window
 
         try
         {
+            var version = AgentPackageVersion.Read(dialog.FileName);
+            var confirm = MessageBox.Show(this,
+                $"已识别 Agent {version}，确认发布 {dialog.SafeFileName}？更换升级包会使未完成的旧任务失效。",
+                "确认发布升级包", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes)
+            {
+                return;
+            }
+
             var release = await _apiClient.UploadAgentUpdatePackageAsync(dialog.FileName, version);
             await RefreshAgentUpdateStateAsync();
             MessageBox.Show(
@@ -878,9 +885,31 @@ public partial class MainWindow : Window
             return;
         }
 
+        await PushUpdateAsync(devices.Select(device => device.AgentId).ToList(), $"{devices.Count} 台设备");
+    }
+
+    private async void RetryAgentUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (AgentUpdateStatusDataGrid.SelectedItem is not AgentUpdateAssignmentRowViewModel row)
+        {
+            MessageBox.Show(this, "请先选择要重新推送的升级任务。");
+            return;
+        }
+
+        if (!row.CanRetry || !PushAgentUpdateButton.IsEnabled)
+        {
+            MessageBox.Show(this, "请先发布有效安装包，再选择失败、超时或已失效的任务。");
+            return;
+        }
+
+        await PushUpdateAsync([row.AgentId], row.DeviceName);
+    }
+
+    private async Task PushUpdateAsync(IReadOnlyList<string> agentIds, string target)
+    {
         var confirmation = MessageBox.Show(
             this,
-            $"确认向 {devices.Count} 台设备下发 Agent 升级任务吗？升级过程中 Agent 服务会短暂离线。",
+            $"确认向 {target} 推送当前发布版本吗？升级过程中 Agent 服务会短暂离线。",
             "确认推送升级",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
@@ -891,11 +920,11 @@ public partial class MainWindow : Window
 
         try
         {
-            var result = await _apiClient.RequestAgentUpdateAsync(devices.Select(device => device.AgentId).ToList());
+            var result = await _apiClient.RequestAgentUpdateAsync(agentIds);
             await RefreshAgentUpdateStateAsync();
             MessageBox.Show(
                 this,
-                $"已创建 {result.RequestedCount} 个 {result.Version} 升级任务，其中 {result.OnlineNotificationCount} 台设备已在线收到通知；离线设备会在上线后执行。",
+                $"已处理 {result.RequestedCount} 台设备的 {result.Version} 升级请求，已向 {result.OnlineNotificationCount} 台发送通知。请在任务列表查看结果。",
                 "升级任务已下发",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
@@ -1668,14 +1697,20 @@ public partial class MainWindow : Window
 
     private sealed class AgentUpdateAssignmentRowViewModel
     {
-        public AgentUpdateAssignmentRowViewModel(AgentUpdateAssignmentDto assignment)
+        public AgentUpdateAssignmentRowViewModel(AgentUpdateAssignmentDto assignment, string deviceName)
         {
             AgentId = assignment.AgentId;
+            CanRetry = assignment.Status is AgentUpdateStatus.Failed or AgentUpdateStatus.TimedOut or AgentUpdateStatus.Superseded;
+            DeviceName = deviceName;
             TargetVersion = assignment.TargetVersion;
             ErrorMessage = assignment.ErrorMessage;
             StatusDisplay = assignment.Status switch
             {
-                AgentUpdateStatus.Pending => "等待执行",
+                AgentUpdateStatus.Pending => "等待响应",
+                AgentUpdateStatus.WaitingForOnline => "等待上线",
+                AgentUpdateStatus.Unsupported => "不支持升级",
+                AgentUpdateStatus.TimedOut => "执行超时",
+                AgentUpdateStatus.Superseded => "已失效",
                 AgentUpdateStatus.Downloading => "正在下载",
                 AgentUpdateStatus.Verifying => "正在校验",
                 AgentUpdateStatus.Installing => "正在安装",
@@ -1687,6 +1722,8 @@ public partial class MainWindow : Window
         }
 
         public string AgentId { get; }
+        public bool CanRetry { get; }
+        public string DeviceName { get; }
         public string TargetVersion { get; }
         public string StatusDisplay { get; }
         public string? ErrorMessage { get; }

@@ -1,3 +1,4 @@
+using LanAdmin.Server.Data;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LanAdmin.Contracts;
@@ -12,68 +13,79 @@ public sealed class AgentUpdateService
     private readonly SemaphoreSlim _gate = new(1, 1);
     private AgentUpdateState? _state;
 
-    public AgentUpdateService()
+    private readonly IDeviceRepository _repository;
+    private readonly AgentConnectionRegistry _connections;
+    private static readonly Version MinimumUpdateVersion = new(1, 1);
+    private static readonly TimeSpan ResponseTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ProgressTimeout = TimeSpan.FromMinutes(30);
+
+    public AgentUpdateService(IDeviceRepository repository, AgentConnectionRegistry connections)
     {
+        _repository = repository;
+        _connections = connections;
         _statePath = Path.Combine(_storageDirectory, "state.json");
     }
 
     public async Task<AgentUpdateReleaseDto> PublishAsync(
         Stream source,
-        string version,
+        string? version,
         CancellationToken cancellationToken)
     {
-        if (!Version.TryParse(version, out var parsedVersion) || parsedVersion.Major < 0)
-        {
-            throw new InvalidOperationException("A valid agent version is required.");
-        }
-
-        var normalizedVersion = parsedVersion.ToString();
-
-        await _gate.WaitAsync(cancellationToken);
+        Directory.CreateDirectory(_storageDirectory);
+        var tempPath = Path.Combine(_storageDirectory, $"upload-{Guid.NewGuid():N}.exe");
         try
         {
-            Directory.CreateDirectory(_storageDirectory);
-            var tempPath = Path.Combine(_storageDirectory, $"upload-{Guid.NewGuid():N}.tmp");
-            var packagePath = Path.Combine(_storageDirectory, $"LanAgentSetup-{normalizedVersion}.exe");
+            var (sizeBytes, sha256) = await CopyPackageAsync(source, tempPath, cancellationToken);
+            var detected = AgentPackageVersion.Read(tempPath);
+            if (!string.IsNullOrWhiteSpace(version) && AgentPackageVersion.Normalize(version) != detected)
+            {
+                throw new InvalidOperationException($"填写的版本 {version} 与安装包版本 {detected} 不一致。");
+            }
 
+            await _gate.WaitAsync(cancellationToken);
             try
             {
-                var (sizeBytes, sha256) = await CopyPackageAsync(source, tempPath, cancellationToken);
-                File.Move(tempPath, packagePath, overwrite: true);
-
                 var state = await GetStateCoreAsync(cancellationToken);
-                var previousPath = state.LatestRelease?.PackagePath;
-                var release = new StoredAgentUpdateRelease(
-                    normalizedVersion,
-                    Path.GetFileName(packagePath),
-                    packagePath,
-                    sha256,
-                    sizeBytes,
-                    DateTimeOffset.UtcNow);
-
+                var previous = state.LatestRelease;
+                var fileName = $"LanAgentSetup-{detected}.exe";
+                var path = Path.Combine(_storageDirectory, $"{sha256}-{fileName}");
+                var now = DateTimeOffset.UtcNow;
+                var release = new StoredAgentUpdateRelease(detected, fileName, path, sha256, sizeBytes, now);
+                File.Move(tempPath, path, overwrite: true);
                 state.LatestRelease = release;
-                await SaveStateCoreAsync(state, cancellationToken);
-
-                if (!string.IsNullOrWhiteSpace(previousPath) &&
-                    !string.Equals(previousPath, packagePath, StringComparison.OrdinalIgnoreCase) &&
-                    File.Exists(previousPath))
+                state.PackageError = null;
+                if (previous?.Sha256 != sha256 || previous.Version != detected)
                 {
-                    File.Delete(previousPath);
+                    foreach (var task in state.Assignments.Values.Where(IsActive).ToArray())
+                    {
+                        state.Assignments[task.AgentId] = Change(task, AgentUpdateStatus.Superseded, now,
+                            $"已发布新包 {detected}，请按需重新下发。");
+                    }
+                }
+
+                await SaveStateCoreAsync(state, cancellationToken);
+                if (previous is not null && !string.Equals(previous.PackagePath, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        File.Delete(previous.PackagePath);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // An existing download may still hold the previous file open.
+                    }
                 }
 
                 return ToDto(release);
             }
             finally
             {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
+                _gate.Release();
             }
         }
         finally
         {
-            _gate.Release();
+            File.Delete(tempPath);
         }
     }
 
@@ -83,7 +95,7 @@ public sealed class AgentUpdateService
         try
         {
             var state = await GetStateCoreAsync(cancellationToken);
-            return state.LatestRelease is null ? null : ToDto(state.LatestRelease);
+            return state.LatestRelease is null ? null : ToDto(state.LatestRelease) with { PackageError = state.PackageError };
         }
         finally
         {
@@ -97,7 +109,7 @@ public sealed class AgentUpdateService
         try
         {
             var state = await GetStateCoreAsync(cancellationToken);
-            return state.LatestRelease is not null &&
+            return state.PackageError is null && state.LatestRelease is not null &&
                    string.Equals(state.LatestRelease.Version, version, StringComparison.OrdinalIgnoreCase) &&
                    File.Exists(state.LatestRelease.PackagePath)
                 ? state.LatestRelease.PackagePath
@@ -109,40 +121,93 @@ public sealed class AgentUpdateService
         }
     }
 
-    public async Task<IReadOnlyList<AgentUpdateCommandMessage>> RequestUpdatesAsync(
-        IReadOnlyList<string> agentIds,
-        CancellationToken cancellationToken)
+    public async Task<(int Count, string Version, List<AgentUpdateCommandMessage> Commands)> RequestUpdatesAsync(
+        IReadOnlyList<string> agentIds, CancellationToken cancellationToken)
+    {
+        var ids = agentIds.Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var devices = await GetDevicesAsync(cancellationToken);
+        if (ids.Length == 0 || ids.Any(id => !devices.ContainsKey(id)))
+        {
+            throw new InvalidOperationException("所选设备不存在，请刷新设备列表。");
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var state = await GetStateCoreAsync(cancellationToken);
+            var release = state.LatestRelease ?? throw new InvalidOperationException("请先发布 Agent 升级包。");
+            if (state.PackageError is not null || !File.Exists(release.PackagePath))
+            {
+                throw new InvalidOperationException(state.PackageError ?? "安装包文件缺失，请重新发布。");
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var commands = new List<AgentUpdateCommandMessage>();
+            foreach (var id in ids)
+            {
+                var device = devices[id];
+                if (!state.Assignments.TryGetValue(id, out var task) || !IsActive(task) ||
+                    task.TargetVersion != release.Version)
+                {
+                    task = new StoredAgentUpdateAssignment(id, Guid.NewGuid().ToString("N"), release.Version,
+                        AgentUpdateStatus.Pending, null, now, now);
+                }
+
+                task = Evaluate(task, device.AgentVersion, IsOnline(device), now);
+                state.Assignments[id] = task;
+                if (task.Status == AgentUpdateStatus.Pending)
+                {
+                    commands.Add(ToCommand(task, release));
+                }
+            }
+
+            await SaveStateCoreAsync(state, cancellationToken);
+            return (ids.Length, release.Version, commands);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private bool IsOnline(DeviceDto device) =>
+        device.Status == DeviceStatus.Online && _connections.IsConnected(device.AgentId);
+
+    private async Task<Dictionary<string, DeviceDto>> GetDevicesAsync(CancellationToken cancellationToken) =>
+        (await _repository.GetDevicesAsync(null, cancellationToken))
+            .ToDictionary(device => device.AgentId, StringComparer.OrdinalIgnoreCase);
+
+    public async Task ReconcileAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
             var state = await GetStateCoreAsync(cancellationToken);
-            if (state.LatestRelease is null)
+            var active = state.Assignments.Values.Where(IsActive).ToArray();
+            if (active.Length == 0)
             {
-                throw new InvalidOperationException("Publish an agent update package before requesting an update.");
+                return;
             }
 
+            var devices = await GetDevicesAsync(cancellationToken);
             var now = DateTimeOffset.UtcNow;
-            var commands = new List<AgentUpdateCommandMessage>();
-            foreach (var agentId in agentIds
-                         .Where(value => !string.IsNullOrWhiteSpace(value))
-                         .Select(value => value.Trim())
-                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            var changed = false;
+            foreach (var task in active)
             {
-                var assignment = new StoredAgentUpdateAssignment(
-                    agentId,
-                    Guid.NewGuid().ToString("N"),
-                    state.LatestRelease.Version,
-                    AgentUpdateStatus.Pending,
-                    null,
-                    now,
-                    now);
-                state.Assignments[agentId] = assignment;
-                commands.Add(ToCommand(assignment, state.LatestRelease));
+                devices.TryGetValue(task.AgentId, out var device);
+                var next = Evaluate(task, device?.AgentVersion, device is not null && IsOnline(device), now);
+                if (next != task)
+                {
+                    state.Assignments[task.AgentId] = next;
+                    changed = true;
+                }
             }
 
-            await SaveStateCoreAsync(state, cancellationToken);
-            return commands;
+            if (changed)
+            {
+                await SaveStateCoreAsync(state, cancellationToken);
+            }
         }
         finally
         {
@@ -151,27 +216,86 @@ public sealed class AgentUpdateService
     }
 
     public async Task<AgentUpdateCommandMessage?> GetPendingCommandAsync(
-        string agentId,
-        CancellationToken cancellationToken)
+        string agentId, string? agentVersion, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
             var state = await GetStateCoreAsync(cancellationToken);
-            if (state.LatestRelease is null ||
-                !state.Assignments.TryGetValue(agentId, out var assignment) ||
-                assignment.Status != AgentUpdateStatus.Pending ||
-                !string.Equals(assignment.TargetVersion, state.LatestRelease.Version, StringComparison.OrdinalIgnoreCase))
+            if (state.LatestRelease is null || state.PackageError is not null ||
+                !state.Assignments.TryGetValue(agentId, out var task) ||
+                task.TargetVersion != state.LatestRelease.Version)
             {
                 return null;
             }
 
-            return ToCommand(assignment, state.LatestRelease);
+            var next = Evaluate(task, agentVersion, true, DateTimeOffset.UtcNow);
+            if (next != task)
+            {
+                state.Assignments[agentId] = next;
+                await SaveStateCoreAsync(state, cancellationToken);
+            }
+
+            return next.Status == AgentUpdateStatus.Pending ? ToCommand(next, state.LatestRelease) : null;
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private static bool IsActive(StoredAgentUpdateAssignment task) =>
+        task.Status is AgentUpdateStatus.WaitingForOnline or AgentUpdateStatus.Pending or
+            AgentUpdateStatus.Downloading or AgentUpdateStatus.Verifying or AgentUpdateStatus.Installing;
+
+    private static StoredAgentUpdateAssignment Change(
+        StoredAgentUpdateAssignment task, AgentUpdateStatus status, DateTimeOffset now, string? error = null) =>
+        task with { Status = status, ErrorMessage = error, UpdatedAt = now };
+
+    private static StoredAgentUpdateAssignment Evaluate(
+        StoredAgentUpdateAssignment task, string? agentVersion, bool online, DateTimeOffset now)
+    {
+        if (!IsActive(task) && task.Status is not (AgentUpdateStatus.TimedOut or AgentUpdateStatus.Failed))
+        {
+            return task;
+        }
+
+        var waiting = task.Status is AgentUpdateStatus.Pending or AgentUpdateStatus.WaitingForOnline;
+        if (waiting && !online)
+        {
+            return task.Status == AgentUpdateStatus.WaitingForOnline ? task :
+                Change(task, AgentUpdateStatus.WaitingForOnline, now, "设备离线，上线后自动检查版本。");
+        }
+
+        if (online && Version.TryParse(agentVersion, out var current) &&
+            Version.TryParse(task.TargetVersion, out var target))
+        {
+            var installed = new Version(current.Major, current.Minor, Math.Max(0, current.Build), Math.Max(0, current.Revision));
+            if (installed >= target)
+            {
+                return Change(task, waiting ? AgentUpdateStatus.UpToDate : AgentUpdateStatus.Succeeded, now);
+            }
+
+            if (waiting && current < MinimumUpdateVersion)
+            {
+                return Change(task, AgentUpdateStatus.Unsupported, now,
+                    $"Agent {agentVersion} 不支持远程升级，请手动安装一次新版。");
+            }
+        }
+
+        if (task.Status == AgentUpdateStatus.WaitingForOnline)
+        {
+            return Change(task, AgentUpdateStatus.Pending, now);
+        }
+
+        if (IsActive(task) && now - task.UpdatedAt >= (waiting ? ResponseTimeout : ProgressTimeout))
+        {
+            return Change(task, AgentUpdateStatus.TimedOut, now, waiting
+                ? "在线 5 分钟未响应，请检查 Agent 服务后重新推送。"
+                : "30 分钟未收到进度，请检查安装日志后重新推送。");
+        }
+
+        return task;
     }
 
     public async Task ReportStatusAsync(AgentUpdateStatusMessage message, CancellationToken cancellationToken)
@@ -180,18 +304,20 @@ public sealed class AgentUpdateService
         try
         {
             var state = await GetStateCoreAsync(cancellationToken);
-            if (!state.Assignments.TryGetValue(message.AgentId, out var assignment) ||
-                !string.Equals(assignment.CommandId, message.CommandId, StringComparison.OrdinalIgnoreCase))
+            if (!state.Assignments.TryGetValue(message.AgentId, out var task) ||
+                !string.Equals(task.CommandId, message.CommandId, StringComparison.OrdinalIgnoreCase) ||
+                task.TargetVersion != message.Version ||
+                message.Status is < AgentUpdateStatus.Downloading or > AgentUpdateStatus.UpToDate ||
+                (!IsActive(task) && task.Status != AgentUpdateStatus.TimedOut) ||
+                (task.Status == AgentUpdateStatus.TimedOut && message.Status < AgentUpdateStatus.Succeeded) ||
+                (task.Status is AgentUpdateStatus.Downloading or AgentUpdateStatus.Verifying or AgentUpdateStatus.Installing &&
+                    message.Status <= task.Status))
             {
                 return;
             }
 
-            state.Assignments[message.AgentId] = assignment with
-            {
-                Status = message.Status,
-                ErrorMessage = string.IsNullOrWhiteSpace(message.ErrorMessage) ? null : message.ErrorMessage.Trim(),
-                UpdatedAt = message.ReportedAt
-            };
+            state.Assignments[message.AgentId] = Change(task, message.Status, DateTimeOffset.UtcNow,
+                string.IsNullOrWhiteSpace(message.ErrorMessage) ? null : message.ErrorMessage.Trim());
             await SaveStateCoreAsync(state, cancellationToken);
         }
         finally
@@ -226,7 +352,8 @@ public sealed class AgentUpdateService
 
     private async Task<AgentUpdateState> GetStateCoreAsync(CancellationToken cancellationToken)
     {
-        if (_state is not null)
+        if (_state is not null && (_state.PackageError is not null || _state.LatestRelease is not { } cached ||
+            File.Exists(cached.PackagePath)))
         {
             return _state;
         }
@@ -238,17 +365,54 @@ public sealed class AgentUpdateService
             return _state;
         }
 
-        await using var stream = File.OpenRead(_statePath);
-        _state = await JsonSerializer.DeserializeAsync<AgentUpdateState>(stream, JsonDefaults.Options, cancellationToken)
-                 ?? new AgentUpdateState();
+        await using (var stream = File.OpenRead(_statePath))
+        {
+            _state = await JsonSerializer.DeserializeAsync<AgentUpdateState>(stream, JsonDefaults.Options, cancellationToken)
+                     ?? new AgentUpdateState();
+        }
         _state.Assignments = new Dictionary<string, StoredAgentUpdateAssignment>(
             _state.Assignments,
             StringComparer.OrdinalIgnoreCase);
+        if (_state.LatestRelease is { } release)
+        {
+            try
+            {
+                if (new FileInfo(release.PackagePath).Length != release.SizeBytes)
+                {
+                    throw new InvalidOperationException("升级包大小不匹配。");
+                }
+                var detected = AgentPackageVersion.Read(release.PackagePath);
+                if (detected != AgentPackageVersion.Normalize(release.Version))
+                {
+                    _state.PackageError = $"已发布版本 {release.Version} 与安装包 {detected} 不符，请重新发布。";
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                _state.PackageError = $"升级包不可用，请重新发布。{ex.Message}";
+            }
+        }
+
+        var invalid = _state.Assignments.Values.Where(task => IsActive(task) &&
+            (task.TargetVersion != _state.LatestRelease?.Version || _state.PackageError is not null)).ToArray();
+        foreach (var task in invalid)
+        {
+            _state.Assignments[task.AgentId] = Change(task, AgentUpdateStatus.Superseded, DateTimeOffset.UtcNow,
+                _state.PackageError ?? "目标版本已失效，请重新推送。");
+        }
+
+        if (invalid.Length > 0)
+        {
+            await SaveStateCoreAsync(_state, cancellationToken);
+        }
+
         return _state;
     }
 
     private async Task SaveStateCoreAsync(AgentUpdateState state, CancellationToken cancellationToken)
     {
+        // Reload the last committed file if writing or replacing it fails.
+        _state = null;
         Directory.CreateDirectory(_storageDirectory);
         var tempPath = _statePath + ".tmp";
         await using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -257,6 +421,7 @@ public sealed class AgentUpdateService
         }
 
         File.Move(tempPath, _statePath, overwrite: true);
+        _state = state;
     }
 
     private static async Task<(long SizeBytes, string Sha256)> CopyPackageAsync(
@@ -321,6 +486,8 @@ public sealed class AgentUpdateService
 
     private sealed class AgentUpdateState
     {
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? PackageError { get; set; }
         public StoredAgentUpdateRelease? LatestRelease { get; set; }
         public Dictionary<string, StoredAgentUpdateAssignment> Assignments { get; set; } =
             new(StringComparer.OrdinalIgnoreCase);

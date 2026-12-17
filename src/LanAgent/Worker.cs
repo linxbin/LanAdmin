@@ -129,7 +129,8 @@ public sealed class Worker : BackgroundService
             snapshot.IpAddress,
             snapshot.CurrentUser,
             snapshot.UptimeSeconds,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            snapshot.AgentVersion);
     }
 
     private async Task ProcessServerMessagesAsync(ClientWebSocket socket, string serverBaseUrl, CancellationToken cancellationToken)

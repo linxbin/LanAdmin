@@ -129,6 +129,17 @@ public sealed class ServerApiClient
         return GetAsync<AgentUpdateAssignmentDto>("/api/agent-updates/status");
     }
 
+    private static async Task CheckUpdateResponseAsync(HttpResponseMessage response)
+    {
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            var error = await response.Content.ReadAsStringAsync();
+            throw new InvalidOperationException(error.Trim('"'));
+        }
+
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task<AgentUpdateReleaseDto> UploadAgentUpdatePackageAsync(string path, string version)
     {
         await using var stream = File.OpenRead(path);
@@ -137,7 +148,7 @@ public sealed class ServerApiClient
         using var response = await _httpClient.PostAsync(
             $"/api/agent-updates/package?version={Uri.EscapeDataString(version)}",
             content);
-        response.EnsureSuccessStatusCode();
+        await CheckUpdateResponseAsync(response);
 
         await using var responseStream = await response.Content.ReadAsStreamAsync();
         return await JsonSerializer.DeserializeAsync<AgentUpdateReleaseDto>(responseStream, _jsonOptions)
@@ -150,7 +161,7 @@ public sealed class ServerApiClient
         using var response = await _httpClient.PostAsync(
             "/api/devices/request-agent-update-batch",
             new StringContent(payload, Encoding.UTF8, "application/json"));
-        response.EnsureSuccessStatusCode();
+        await CheckUpdateResponseAsync(response);
 
         await using var stream = await response.Content.ReadAsStreamAsync();
         return await JsonSerializer.DeserializeAsync<BatchRequestAgentUpdateResult>(stream, _jsonOptions)

@@ -1,6 +1,6 @@
 #define MyAppName "LanAdmin Agent"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.2"
+  #define MyAppVersion "1.2.6"
 #endif
 #define MyAppPublisher "LanAdmin"
 #define AgentServiceName "LanAgent"
@@ -9,6 +9,8 @@
 AppId={{A46A3B18-59C7-4E24-A3E5-0A7531E15F22}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
+VersionInfoProductVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\LanAdmin\Agent
 DefaultGroupName=LanAdmin

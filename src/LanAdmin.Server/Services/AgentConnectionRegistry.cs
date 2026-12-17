@@ -10,6 +10,9 @@ public sealed class AgentConnectionRegistry
 {
     private readonly ConcurrentDictionary<string, AgentConnection> _connections = new(StringComparer.OrdinalIgnoreCase);
 
+    public bool IsConnected(string agentId) =>
+        _connections.TryGetValue(agentId, out var connection) && connection.Socket.State == WebSocketState.Open;
+
     public void Bind(string agentId, WebSocket socket)
     {
         if (string.IsNullOrWhiteSpace(agentId))

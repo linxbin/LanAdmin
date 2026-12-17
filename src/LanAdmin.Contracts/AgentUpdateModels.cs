@@ -8,7 +8,11 @@ public enum AgentUpdateStatus
     Installing = 3,
     Succeeded = 4,
     Failed = 5,
-    UpToDate = 6
+    UpToDate = 6,
+    WaitingForOnline = 7,
+    Unsupported = 8,
+    TimedOut = 9,
+    Superseded = 10
 }
 
 public sealed record AgentUpdateReleaseDto(
@@ -17,7 +21,8 @@ public sealed record AgentUpdateReleaseDto(
     string DownloadUrl,
     string Sha256,
     long SizeBytes,
-    DateTimeOffset PublishedAt);
+    DateTimeOffset PublishedAt,
+    string? PackageError = null);
 
 public sealed record AgentUpdateAssignmentDto(
     string AgentId,
