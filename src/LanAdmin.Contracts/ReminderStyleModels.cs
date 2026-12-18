@@ -2,6 +2,15 @@ namespace LanAdmin.Contracts;
 
 public static class ReminderStyleDefaults
 {
+    public static string IconSymbol(string? iconType) => iconType?.Trim().ToUpperInvariant() switch
+    {
+        "NONE" => "",
+        "INFORMATION" => "ℹ",
+        "ERROR" => "✕",
+        "SUCCESS" => "✓",
+        _ => "⚠"
+    };
+
     public const int MinWidth = 320;
     public const int MaxWidth = 900;
     public const int MinHeight = 160;

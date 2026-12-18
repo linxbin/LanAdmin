@@ -178,7 +178,6 @@ internal sealed class ShutdownReminderForm : Form
     private readonly ReminderStyleDto _style;
     private readonly AgentNotifierState _state;
     private Image? _backgroundImage;
-    private Image? _iconImage;
 
     public ShutdownReminderForm(AgentNotifierState state, AgentReminderStyleState styleState, Action onAcknowledge)
     {
@@ -237,25 +236,13 @@ internal sealed class ShutdownReminderForm : Form
             e.Graphics.DrawPath(pen, path);
         };
 
-        var showIcon = !string.Equals(_style.IconType, "None", StringComparison.OrdinalIgnoreCase);
+        var symbol = ReminderStyleDefaults.IconSymbol(_style.IconType);
+        var showIcon = symbol.Length != 0;
         var contentLeft = showIcon ? 80 : 18;
         var contentWidth = Math.Max(120, ClientSize.Width - contentLeft - 20);
         var buttonTop = Math.Max(120, ClientSize.Height - 58);
         var detailTop = 74;
         var detailHeight = Math.Max(42, buttonTop - detailTop - 10);
-
-        PictureBox? iconBox = null;
-        _iconImage = showIcon ? BuildIconImage(_style.IconType) : null;
-        if (_iconImage is not null)
-        {
-            iconBox = new PictureBox
-            {
-                Image = _iconImage,
-                Location = new Point(18, 18),
-                Size = new Size(48, 48),
-                SizeMode = PictureBoxSizeMode.StretchImage
-            };
-        }
 
         var titleLabel = new Label
         {
@@ -289,9 +276,19 @@ internal sealed class ShutdownReminderForm : Form
             Close();
         };
 
-        if (iconBox is not null)
+        if (showIcon)
         {
-            borderPanel.Controls.Add(iconBox);
+            borderPanel.Controls.Add(new Label
+            {
+                AutoSize = false,
+                BackColor = Color.Transparent,
+                ForeColor = ParseColor(_style.BorderColor, Color.FromArgb(220, 38, 38)),
+                Font = new Font("Segoe UI Symbol", 34F, FontStyle.Regular, GraphicsUnit.Pixel),
+                Location = new Point(18, 18),
+                Size = new Size(48, 48),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Text = symbol
+            });
         }
 
         borderPanel.Controls.Add(titleLabel);
@@ -331,7 +328,6 @@ internal sealed class ShutdownReminderForm : Form
         if (disposing)
         {
             _backgroundImage?.Dispose();
-            _iconImage?.Dispose();
             Region?.Dispose();
         }
 
@@ -456,33 +452,6 @@ internal sealed class ShutdownReminderForm : Form
         {
             return null;
         }
-    }
-
-    private static Image BuildIconImage(string? iconType)
-    {
-        return iconType?.Trim().ToUpperInvariant() switch
-        {
-            "INFORMATION" => SystemIcons.Information.ToBitmap(),
-            "ERROR" => SystemIcons.Error.ToBitmap(),
-            "SUCCESS" => BuildSuccessIcon(),
-            _ => SystemIcons.Warning.ToBitmap()
-        };
-    }
-
-    private static Image BuildSuccessIcon()
-    {
-        var bitmap = new Bitmap(48, 48);
-        using var graphics = Graphics.FromImage(bitmap);
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var fillBrush = new SolidBrush(Color.FromArgb(22, 163, 74));
-        graphics.FillEllipse(fillBrush, 2, 2, 44, 44);
-        using var pen = new Pen(Color.White, 5)
-        {
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round
-        };
-        graphics.DrawLines(pen, new[] { new Point(14, 25), new Point(22, 33), new Point(35, 16) });
-        return bitmap;
     }
 
     private static ImageLayout ParseImageLayout(string? value)

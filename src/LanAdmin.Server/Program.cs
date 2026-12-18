@@ -24,6 +24,8 @@ builder.Logging.AddProvider(new FileLoggerProvider(fileLoggerOptions));
 builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection("Database"));
 builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection("Agent"));
 builder.Services.Configure<BootstrapOptions>(builder.Configuration.GetSection("Bootstrap"));
+builder.Services.AddSingleton<DatabaseStorage>();
+builder.Services.AddHostedService<BackupWorker>();
 builder.Services.AddSingleton<IDeviceRepository, SqliteDeviceRepository>();
 builder.Services.AddSingleton<AgentConnectionRegistry>();
 builder.Services.AddSingleton<AgentUpdateService>();
@@ -31,7 +33,32 @@ builder.Services.AddHostedService<OfflineDeviceMonitor>();
 
 var app = builder.Build();
 
+if (args.Contains("--backup-uninstall"))
+{
+    await app.Services.GetRequiredService<DatabaseStorage>().RunAsync(new("uninstall"), default);
+    return;
+}
+
 app.UseWebSockets();
+
+var storageApi = app.MapGroup("/api/storage");
+storageApi.AddEndpointFilter(async (context, next) =>
+{
+    var http = context.HttpContext;
+    var ip = http.Connection.RemoteIpAddress;
+    if (ip is null || !System.Net.IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip)
+        || http.Request.Headers.ContainsKey("Origin"))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    try { return await next(context); }
+    catch (Exception ex) { return Results.BadRequest(ex.Message); }
+});
+storageApi.MapGet("", (DatabaseStorage storage, CancellationToken ct) => storage.StatusAsync(ct));
+storageApi.MapPost("", async (StorageRequest request, DatabaseStorage storage, CancellationToken ct) =>
+{
+    if (request.Action is not ("settings" or "delete" or "backupFolder" or "move" or "restore" or "manual")) return Results.BadRequest();
+    await storage.RunAsync(request, ct);
+    return Results.Ok();
+});
 
 using (var scope = app.Services.CreateScope())
 {

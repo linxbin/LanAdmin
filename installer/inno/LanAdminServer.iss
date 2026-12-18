@@ -1,5 +1,5 @@
 #define MyAppName "LanAdmin Server"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion RemoveFileExt(GetVersionNumbersString("..\..\artifacts\server\LanAdmin.Server.exe"))
 #define MyAppPublisher "LanAdmin"
 #define MyAppExeName "LanAdmin.Console.exe"
 #define ServerServiceName "LanAdminServer"
@@ -9,6 +9,8 @@ SetupIconFile=..\..\assets\LanAdmin.ico
 AppId={{F51000B5-9E7B-4AA0-86FB-3799C5C7D50A}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
+VersionInfoProductVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\LanAdmin
 DefaultGroupName=LanAdmin
@@ -25,14 +27,15 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "..\..\artifacts\server\*"; DestDir: "{app}\server"; Flags: recursesubdirs ignoreversion; Excludes: "data\lanadmin.db,logs\*"
+Source: "..\..\artifacts\server\appsettings.json"; DestDir: "{app}\server"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "..\..\artifacts\server\*"; DestDir: "{app}\server"; Flags: recursesubdirs ignoreversion; Excludes: "data\*,logs\*,*.db*,appsettings.json"
 Source: "..\..\artifacts\console\*"; DestDir: "{app}\console"; Flags: recursesubdirs ignoreversion
 Source: "..\..\artifacts\installer\LanAgentSetup.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\..\artifacts\setup-worker\LanAdmin.SetupWorker.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\..\artifacts\setup-worker\LanAdmin.SetupWorker.exe"; DestName: "LanAdmin.SetupWorker.bootstrap.exe"; Flags: dontcopy
 
 [Dirs]
-Name: "{app}\server\data"
+
 Name: "{app}\server\logs"
 
 [Icons]
@@ -43,16 +46,18 @@ Name: "{autodesktop}\LanAdmin Console"; Filename: "{app}\console\{#MyAppExeName}
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Run]
-Filename: "{app}\tools\LanAdmin.SetupWorker.exe"; Parameters: "configure-server --install-dir ""{app}"" --listen-url ""{code:GetListenUrl}"" --console-server-base-url ""{code:GetConsoleServerBaseUrl}"" --database-path ""{code:GetDatabasePath}"" --offline-threshold-seconds {code:GetOfflineThreshold} --service-name ""{#ServerServiceName}"""; StatusMsg: "Configuring LanAdmin Server and starting service..."; Flags: waituntilterminated
+Filename: "{app}\tools\LanAdmin.SetupWorker.exe"; Parameters: "configure-server --install-dir ""{app}"" --listen-url ""{code:GetListenUrl}"" --console-server-base-url ""{code:GetConsoleServerBaseUrl}"" --offline-threshold-seconds {code:GetOfflineThreshold} --service-name ""{#ServerServiceName}"""; StatusMsg: "Configuring LanAdmin Server and starting service..."; Flags: waituntilterminated
 
 [UninstallRun]
 Filename: "{app}\tools\LanAdmin.SetupWorker.exe"; Parameters: "remove-service --service-name ""{#ServerServiceName}"""; Flags: waituntilterminated; RunOnceId: "LanAdminServerUninstall"
+
+Filename: "{app}\server\LanAdmin.Server.exe"; Parameters: "--backup-uninstall"; WorkingDir: "{app}\server"; Flags: runhidden waituntilterminated; RunOnceId: "LanAdminDataBackup"
 
 [Code]
 var
   ListenUrlPage: TInputQueryWizardPage;
   ConsoleUrlPage: TInputQueryWizardPage;
-  DatabasePage: TInputQueryWizardPage;
+
   OfflineThresholdPage: TInputQueryWizardPage;
 
 function GetUpgradeLogPath(): string;
@@ -121,14 +126,7 @@ begin
   ConsoleUrlPage.Add('Console server base URL:', False);
   ConsoleUrlPage.Values[0] := 'http://127.0.0.1:5000';
 
-  DatabasePage := CreateInputQueryPage(ConsoleUrlPage.ID,
-    'Database Settings',
-    'Configure the SQLite database location.',
-    'The value can be relative to the server directory or an absolute path.');
-  DatabasePage.Add('Database path:', False);
-  DatabasePage.Values[0] := 'data/lanadmin.db';
-
-  OfflineThresholdPage := CreateInputQueryPage(DatabasePage.ID,
+  OfflineThresholdPage := CreateInputQueryPage(ConsoleUrlPage.ID,
     'Offline Threshold',
     'Configure the offline timeout threshold.',
     'The value is expressed in seconds.');
@@ -144,11 +142,6 @@ end;
 function GetConsoleServerBaseUrl(Param: string): string;
 begin
   Result := ConsoleUrlPage.Values[0];
-end;
-
-function GetDatabasePath(Param: string): string;
-begin
-  Result := DatabasePage.Values[0];
 end;
 
 function GetOfflineThreshold(Param: string): string;

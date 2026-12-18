@@ -100,7 +100,7 @@ dotnet build LanAdmin.sln
    .\scripts\build-inno-server.ps1 -ServerBaseUrl "http://192.168.1.10:5000"
    ```
 
-2. **在服务器上安装** `LanAdminServerSetup.exe`，按提示配置监听地址、数据库路径等
+2. **在服务器上安装** `LanAdminServerSetup.exe`，按提示配置监听地址等，安装后可在控制台「数据管理」迁移数据库
 
 3. **安装完成后**，配置好的 Agent 安装包会自动导出至：
    ```
@@ -114,13 +114,16 @@ dotnet build LanAdmin.sln
 
 5. **打开 LanAdmin Console** 即可开始管理设备
 
+### 统一版本管理
+
+每次发版只修改根目录 Directory.Build.props 的 Version 值，使用主版本.次版本.修订号。Server、Console、Agent 构建时自动继承，安装包从对应的程序文件读取版本。运行 scripts/build-inno-server.ps1 会同时重新构建两个安装包。
+
 ### Agent 远程升级
 
 1. 使用统一版本号构建新版 Agent 安装包：
 
    ```powershell
    .\scripts\build-inno-agent.ps1 `
-     -Version "1.2.6" `
      -ServerBaseUrl "http://192.168.1.10:5000"
    ```
 
@@ -202,3 +205,12 @@ dotnet build LanAdmin.sln
 ## 许可证
 
 本项目暂未指定开源许可证。
+
+## 1.3.0 服务端数据管理
+
+- Server 的数据根目录为 `%ProgramData%\LanAdmin\Server`。首次安装使用 Data\lanadmin.db；以后以 storage.json 为准。卸载会尝试备份并保留数据及配置。请另外保存一份异机备份，尤其在升级旧版或更换服务器前。
+- 旧版建议在原安装目录覆盖升级。首次启动从旧 appsettings.json 的 Database.Path 或 server\data\lanadmin.db 识别旧库，先备份再复制。Database.Path 仅用于识别旧库。多个候选库、自定义旧库缺失或已登记的库不可用时，先停服核对路径和权限，保留所有原件，勿删除 storage.json 强制初始化。旧版已卸载且换过安装目录时，请先找回原库及配套日志文件；新版本无法重建已删除的记录。
+- 在服务器本机打开 Console 的「数据管理」即可使用。数据管理接口仅接受本机回环连接，服务监听地址需包含 127.0.0.1。
+- 点击「修改」选择本机固定磁盘上的受限目录，确保服务账户可读写并留足备份及副本空间。操作期间数据库请求会等待。目标同名文件不会覆盖。恢复会切换至同目录新文件，所有表回到备份时点；可选恢复前备份撤销。旧文件保留，确认后由管理员归档。修改备份目录会同时迁移已有备份，出现同名冲突则取消。备份管理表格支持单独恢复或删除。数据库不包含升级安装包、升级任务文件或弹窗背景图片。
+- 默认服务器时间每天 02:00 自动备份，错过后当天补做，仅清理超过 30 天的自动备份。手动及操作前备份需自行归档。打印审计和设备事件随数据库统一备份、恢复，保留天数仅针对自动备份文件。操作日志见 operations.log。
+- 开发测试请用独立的 Database__StorageRoot 和端口。构建 Debug 后在仓库根目录执行 python scripts/test-storage.py（Windows，约一分钟），使用临时副本验证迁移、备份、恢复与重启。

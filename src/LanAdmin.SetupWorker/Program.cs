@@ -48,7 +48,7 @@ internal static class Program
         var installDir = GetRequiredOption(options, "install-dir");
         var listenUrl = GetRequiredOption(options, "listen-url");
         var consoleServerBaseUrl = GetRequiredOption(options, "console-server-base-url");
-        var databasePath = GetRequiredOption(options, "database-path");
+        var databasePath = GetOptionalOption(options, "database-path");
         var offlineThresholdSeconds = GetRequiredIntOption(options, "offline-threshold-seconds");
         var serviceName = GetOptionalOption(options, "service-name") ?? "LanAdminServer";
 
@@ -70,7 +70,8 @@ internal static class Program
                     ["Url"] = listenUrl
                 };
 
-            GetOrCreateObject(root, "Database")["Path"] = databasePath;
+            if (!string.IsNullOrWhiteSpace(databasePath))
+                GetOrCreateObject(root, "Database")["Path"] = databasePath;
             var agent = GetOrCreateObject(root, "Agent");
             agent["OfflineThresholdSeconds"] = offlineThresholdSeconds;
             if (agent["HeartbeatSeconds"] is null)

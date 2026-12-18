@@ -1,6 +1,6 @@
 using LanAdmin.Contracts;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Options;
+
 using System.Text.Json;
 
 namespace LanAdmin.Server.Data;
@@ -8,23 +8,19 @@ namespace LanAdmin.Server.Data;
 public sealed class SqliteDeviceRepository : IDeviceRepository
 {
     private static readonly char[] InvalidGroupNameCharacters = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
-    private readonly string _connectionString;
+    private readonly DatabaseStorage _storage;
 
-    public SqliteDeviceRepository(IOptions<DatabaseOptions> databaseOptions)
-    {
-        var dbPath = Path.GetFullPath(databaseOptions.Value.Path, AppContext.BaseDirectory);
-        var directory = Path.GetDirectoryName(dbPath);
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        _connectionString = $"Data Source={dbPath}";
-    }
+    public SqliteDeviceRepository(DatabaseStorage storage) => _storage = storage;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
+        await InitializeSchemaAsync(connection, cancellationToken);
+    }
+
+    internal static async Task InitializeSchemaAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
         await using var command = connection.CreateCommand();
         command.CommandText =
             """
@@ -117,7 +113,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task UpsertRegistrationAsync(AgentRegisterMessage message, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
 
         var existing = await GetDeviceRecordByAgentIdAsync(connection, transaction, message.AgentId, cancellationToken);
@@ -204,7 +201,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task RecordHeartbeatAsync(AgentHeartbeatMessage message, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         var existing = await GetDeviceRecordByAgentIdAsync(connection, transaction, message.AgentId, cancellationToken);
         if (existing is null)
@@ -251,7 +249,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
     public async Task<IReadOnlyList<DeviceDto>> GetDevicesAsync(string? search, CancellationToken cancellationToken)
     {
         var results = new List<DeviceDto>();
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText =
             """
@@ -289,7 +288,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
     public async Task<IReadOnlyList<DeviceEventDto>> GetDeviceEventsAsync(string? agentId, CancellationToken cancellationToken)
     {
         var results = new List<DeviceEventDto>();
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText =
             """
@@ -318,7 +318,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
     public async Task<IReadOnlyList<DeviceGroupDto>> GetGroupsAsync(CancellationToken cancellationToken)
     {
         var results = new List<DeviceGroupDto>();
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT Id, Name, CreatedAt, UpdatedAt FROM DeviceGroups ORDER BY Name ASC;";
 
@@ -345,7 +346,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         }
 
         var now = DateTimeOffset.UtcNow;
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText =
             """
@@ -371,7 +373,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         }
 
         var now = DateTimeOffset.UtcNow;
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText =
             """
@@ -395,7 +398,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task<bool> DeleteGroupAsync(long groupId, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
 
         var group = await GetGroupRecordAsync(connection, transaction, groupId, cancellationToken);
@@ -463,7 +467,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task<bool> AssignGroupAsync(string agentId, long? groupId, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         var existing = await GetDeviceRecordByAgentIdAsync(connection, transaction, agentId, cancellationToken);
         if (existing is null)
@@ -523,7 +528,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
             return 0;
         }
 
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
 
         string? groupName = null;
@@ -576,7 +582,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task<int?> GetShutdownThresholdDaysAsync(string agentId, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT ShutdownThresholdDays FROM Devices WHERE AgentId = $agentId;";
         command.Parameters.AddWithValue("$agentId", agentId);
@@ -589,7 +596,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
     {
         ValidateShutdownThresholdDays(shutdownThresholdDays);
 
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         var existing = await GetDeviceRecordByAgentIdAsync(connection, transaction, agentId, cancellationToken);
         if (existing is null)
@@ -618,7 +626,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
             return 0;
         }
 
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
 
         var updatedCount = 0;
@@ -639,7 +648,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task<ReminderStyleDto> GetReminderStyleAsync(CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT Value FROM AppSettings WHERE Key = $key;";
         command.Parameters.AddWithValue("$key", "ReminderStyle");
@@ -666,7 +676,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         style.UpdatedAt = DateTimeOffset.UtcNow;
         var json = JsonSerializer.Serialize(style, JsonDefaults.Options);
 
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText =
             """
@@ -686,7 +697,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task AddDeviceEventAsync(string agentId, DeviceEventType eventType, string message, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         await InsertEventAsync(connection, transaction, agentId, eventType, message, DateTimeOffset.UtcNow, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -694,7 +706,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     public async Task<bool> DeleteDeviceAsync(string agentId, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         var existing = await GetDeviceRecordByAgentIdAsync(connection, transaction, agentId, cancellationToken);
         if (existing is null)
@@ -724,7 +737,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
     public async Task<int> MarkOfflineDevicesAsync(DateTimeOffset threshold, CancellationToken cancellationToken)
     {
         var marked = 0;
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         await using var query = connection.CreateCommand();
         query.Transaction = transaction;
@@ -774,7 +788,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         CancellationToken cancellationToken)
     {
         var acceptedAuditIds = new List<string>();
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
 
         foreach (var record in records)
@@ -839,7 +854,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         PrintAuditStatus? status,
         CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText =
             """
@@ -903,7 +919,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
         int pageSize,
         CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         var requestedPage = Math.Max(1, page);
         var normalizedPageSize = Math.Clamp(pageSize, 1, 1000);
 
@@ -1034,13 +1051,6 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
                Enum.IsDefined(record.Status);
     }
 
-    private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
-    {
-        var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
-        return connection;
-    }
-
     private static async Task EnsureDeviceColumnExistsAsync(SqliteConnection connection, string columnName, string columnDefinition, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
@@ -1147,7 +1157,8 @@ public sealed class SqliteDeviceRepository : IDeviceRepository
 
     private async Task<bool> GroupNameExistsAsync(string name, long? excludeGroupId, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenConnectionAsync(cancellationToken);
+        using var lease = await _storage.EnterAsync(cancellationToken);
+        using var connection = _storage.Open();
         await using var command = connection.CreateCommand();
         command.CommandText =
             """

@@ -380,6 +380,38 @@
                                        Text="共 0 条 | 第 1 / 1 页" />
                         </DockPanel>
                         <StackPanel DockPanel.Dock="Top">
+                            <UniformGrid x:Name="AuditRanges" Rows="1" Margin="0,0,0,6">
+                                <UniformGrid.Resources>
+                                    <Style TargetType="RadioButton">
+                                        <EventSetter Event="Click" Handler="AuditRange_Click" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="RadioButton">
+                                                    <Border x:Name="Chip" CornerRadius="5" Margin="1,0" Padding="0,5"
+                                                            Background="{DynamicResource Soft}">
+                                                        <ContentPresenter HorizontalAlignment="Center" />
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Chip" Property="Background" Value="{DynamicResource Line}" />
+                                                        </Trigger>
+                                                        <Trigger Property="IsChecked" Value="True">
+                                                            <Setter TargetName="Chip" Property="Background" Value="{DynamicResource Accent}" />
+                                                            <Setter Property="Foreground" Value="White" />
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </UniformGrid.Resources>
+                                <RadioButton Tag="Today" Content="今天" />
+                                <RadioButton Tag="Week" Content="近7天" />
+                                <RadioButton Tag="Month30" Content="近30天" />
+                                <RadioButton Tag="ThisMonth" Content="本月" />
+                                <RadioButton Tag="All" Content="全部" ToolTip="不限日期，保留其他筛选条件" />
+                                <RadioButton Tag="Custom" Content="自定义" />
+                            </UniformGrid>
                             <Grid Margin="0,0,0,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -387,11 +419,11 @@
                                 </Grid.ColumnDefinitions>
                                 <DockPanel Grid.Column="0" Margin="0,0,6,0">
                                     <TextBlock Width="62" VerticalAlignment="Center" Text="开始日期" />
-                                    <DatePicker x:Name="PrintAuditFromDatePicker" />
+                                    <DatePicker x:Name="PrintAuditFromDatePicker" SelectedDateChanged="AuditDate_Changed" />
                                 </DockPanel>
                                 <DockPanel Grid.Column="1" Margin="6,0,0,0">
                                     <TextBlock Width="60" VerticalAlignment="Center" Text="结束日期" />
-                                    <DatePicker x:Name="PrintAuditToDatePicker" />
+                                    <DatePicker x:Name="PrintAuditToDatePicker" SelectedDateChanged="AuditDate_Changed" />
                                 </DockPanel>
                             </Grid>
                             <Expander Foreground="{DynamicResource Ink}" Header="更多筛选（设备、用户、文档、打印属性）" IsExpanded="True" Margin="0,0,0,6">
@@ -492,6 +524,7 @@
                                        Foreground="{DynamicResource Muted}"
                                        Text="彩色 0 | 黑白 0 | 未知 0 | 任务 0" />
                         </StackPanel>
+                        <Grid>
                         <DataGrid x:Name="PrintAuditDataGrid"
                                   AutoGenerateColumns="False"
                                   IsReadOnly="True"
@@ -499,7 +532,7 @@
                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                   ScrollViewer.VerticalScrollBarVisibility="Auto">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Binding="{Binding CompletedAt, StringFormat={}{0:MM-dd HH:mm:ss}}" Header="时间" Width="116" />
+                                <DataGridTextColumn Binding="{Binding CompletedAt, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Header="时间" Width="152" />
                                 <DataGridTextColumn Binding="{Binding HostName}" Header="主机名" Width="120" />
                                 <DataGridTextColumn Binding="{Binding IpAddress}" Header="IP" Width="120" />
                                 <DataGridTextColumn Binding="{Binding UserName}" Header="用户" Width="90" />
@@ -514,6 +547,10 @@
                                                         ClipboardContentBinding="{Binding StatusDisplay}" CellTemplate="{StaticResource StatusBadge}" />
                             </DataGrid.Columns>
                         </DataGrid>
+                        <TextBlock x:Name="AuditEmptyText" Visibility="Collapsed" Margin="0,32,0,0"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
+                                   Foreground="{DynamicResource Muted}" Text="当前筛选范围内暂无打印记录" />
+                        </Grid>
                     </DockPanel>
                 </TabItem>
 
@@ -720,7 +757,7 @@
                                                 <ColumnDefinition x:Name="ReminderPreviewIconColumn" Width="52" />
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock x:Name="ReminderPreviewIconTextBlock"
+                                            <TextBlock x:Name="ReminderPreviewIconTextBlock" FontFamily="Segoe UI Symbol"
                                                        Grid.Column="0"
                                                        Margin="0,0,12,0"
                                                        FontSize="34"
@@ -766,6 +803,91 @@
                             <DataGridTextColumn Binding="{Binding OccurredAt, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Header="时间" Width="180" />
                         </DataGrid.Columns>
                     </DataGrid>
+                </TabItem>
+                <TabItem Header="数据管理">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="StoragePanel" Margin="4,0,12,12" Loaded="StorageLoaded">
+                            <DockPanel Margin="0,0,0,8">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource TextLinkButton}" Content="刷新" Click="StorageClick" Tag="refresh"/>
+                                <TextBlock DockPanel.Dock="Left" Text="数据存储" FontSize="15" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="StorageMessage" TextWrapping="Wrap" VerticalAlignment="Center" Margin="12,0"/>
+                            </DockPanel>
+                            <StackPanel x:Name="StorageBody" Visibility="Collapsed">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource TextLinkButton}" Content="修改" Click="StorageClick" Tag="move"/>
+                                    <TextBlock Text="当前数据存储路径" Width="118" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+                                    <TextBlock x:Name="StorageFolder" TextWrapping="Wrap" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <TextBlock Text="数据大小" Width="118" Foreground="{DynamicResource Muted}"/>
+                                    <TextBlock x:Name="StorageSize"/>
+                                </StackPanel>
+                                <Separator Margin="0,12"/>
+                                <TextBlock Text="数据备份" FontSize="15" Margin="0,0,0,6"/>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource TextLinkButton}" Content="修改" Click="StorageClick" Tag="backupFolder"/>
+                                    <TextBlock Text="数据备份目录" Width="118" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
+                                    <TextBlock x:Name="BackupFolder" TextWrapping="Wrap" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <WrapPanel Margin="0,8,0,0">
+                                    <CheckBox x:Name="AutoBackup" Content="自动备份" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="备份时间" VerticalAlignment="Center"/>
+                                        <TextBox x:Name="BackupTime" Width="74" Margin="6,0,12,0"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="保留" VerticalAlignment="Center"/>
+                                        <TextBox x:Name="BackupDays" Width="68" Margin="6,0"/>
+                                        <TextBlock Text="天" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    </StackPanel>
+                                    <Button Style="{StaticResource PrimaryButton}" Content="保存设置" Click="StorageClick" Tag="settings"/>
+                                </WrapPanel>
+                                <Separator Margin="0,12"/>
+                                <DockPanel Margin="0,0,0,6">
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource ActionButton}" Content="立即备份" Click="StorageClick" Tag="manual"/>
+                                    <TextBlock Text="备份管理" FontSize="15" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <DataGrid x:Name="StorageBackups" Height="154" RowHeight="38" IsReadOnly="True" HeadersVisibility="Column" AutoGenerateColumns="False" CanUserAddRows="False">
+                                    <DataGrid.Columns>
+                                        <DataGridTemplateColumn Header="备份名称" Width="*" MinWidth="105" SortMemberPath="Name">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="备份时间" Width="150" Binding="{Binding Created, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}"/>
+                                        <DataGridTextColumn Header="文件大小" Width="90" Binding="{Binding Size}" SortMemberPath="Bytes"/>
+                                        <DataGridTemplateColumn Header="操作" Width="106">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Button Style="{StaticResource TextLinkButton}" Foreground="{DynamicResource Success}" Content="恢复" Click="StorageClick" Tag="restore" Margin="0,0,6,0"/>
+                                                        <Button Style="{StaticResource TextLinkButton}" Foreground="{DynamicResource Danger}" Content="删除" Click="StorageClick" Tag="delete"/>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="最近操作" FontSize="15" Margin="0,14,0,6"/>
+                                <DataGrid x:Name="StorageHistory" Height="166" IsReadOnly="True" HeadersVisibility="Column" AutoGenerateColumns="False" CanUserAddRows="False">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="操作时间" Binding="{Binding Time}" Width="150"/>
+                                        <DataGridTextColumn Header="操作类型" Binding="{Binding Type}" Width="94"/>
+                                        <DataGridTextColumn Header="结果" Binding="{Binding Result}" Width="55"/>
+                                        <DataGridTemplateColumn Header="详细信息" Width="*" MinWidth="100">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Detail}" ToolTip="{Binding Detail}" TextTrimming="CharacterEllipsis"/>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
                 </TabItem>
             </TabControl>
         </Grid>

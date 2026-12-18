@@ -44,8 +44,7 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         _apiClient = new ServerApiClient();
-        PrintAuditFromDatePicker.SelectedDate = DateTime.Today;
-        PrintAuditToDatePicker.SelectedDate = DateTime.Today;
+        SetAuditRange(AuditDateRange.Load());
 
         DeviceGroupsItemsControl.ItemsSource = _deviceGroups;
         EventsDataGrid.ItemsSource = _events;
@@ -538,16 +537,74 @@ public partial class MainWindow : Window
         AgentUpdateStatusDataGrid.SelectedValue = selectedId;
     }
 
+    private AuditDateRange _auditRange = new();
+    private AuditDateRange? _savedRange;
+    private bool _settingDates;
+    private int _auditRequest;
+
+    private void SetAuditRange(AuditDateRange range)
+    {
+        _auditRange = range;
+        _settingDates = true;
+        try
+        {
+            var (start, end) = range.Resolve(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, BeijingTimeZone).Date);
+            PrintAuditFromDatePicker.SelectedDate = start;
+            PrintAuditToDatePicker.SelectedDate = end;
+            foreach (var button in AuditRanges.Children.OfType<RadioButton>())
+                button.IsChecked = Equals(button.Tag, range.Kind);
+        }
+        finally
+        {
+            _settingDates = false;
+        }
+    }
+
+    private void AuditDate_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_settingDates) return;
+        _auditRequest++;
+        _printAuditPage = 1;
+        var start = PrintAuditFromDatePicker.SelectedDate;
+        var end = PrintAuditToDatePicker.SelectedDate;
+        if (_auditRange.Kind == "All")
+        {
+            start ??= end;
+            end ??= start;
+        }
+        SetAuditRange(new("Custom", start, end));
+    }
+
+    private void AuditRange_Click(object sender, RoutedEventArgs e)
+    {
+        var kind = (string)((RadioButton)sender).Tag;
+        if (kind == "Custom")
+        {
+            var today = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, BeijingTimeZone).Date;
+            SetAuditRange(new(kind, PrintAuditFromDatePicker.SelectedDate ?? today.AddDays(-29),
+                PrintAuditToDatePicker.SelectedDate ?? today));
+        }
+        else
+        {
+            SetAuditRange(new(kind));
+        }
+        PrintAuditQueryButton_Click(sender, e);
+    }
+
     private async Task RefreshPrintAuditAsync()
     {
+        var request = ++_auditRequest;
         if (!TryGetPrintAuditQueryOptions(out var query, out var errorMessage))
         {
             PrintAuditSummaryTextBlock.Text = errorMessage;
+            PrintAuditBreakdownTextBlock.Text = "";
+            AuditEmptyText.Visibility = Visibility.Collapsed;
             ReplaceItems(_printAuditRecords, []);
             UpdatePrintAuditPagination(0, 1, PrintAuditPageSize);
             return;
         }
 
+        var range = _auditRange;
         var summary = await _apiClient.GetPrintAuditSummaryAsync(
             query!.From,
             query.To,
@@ -559,9 +616,7 @@ public partial class MainWindow : Window
             colorMode: query.ColorMode,
             duplexMode: query.DuplexMode,
             status: query.Status);
-        PrintAuditSummaryTextBlock.Text = $"{query.DisplayRange} 打印总计：{summary.TotalPages} 页 / {summary.TotalSheets} 张";
-        PrintAuditBreakdownTextBlock.Text =
-            $"彩色 {summary.ColorPages} | 黑白 {summary.MonochromePages} | 未知 {summary.UnknownColorPages} | 任务 {summary.JobCount}";
+        if (request != _auditRequest) return;
 
         var result = await _apiClient.GetPrintAuditsAsync(
             query.From,
@@ -576,6 +631,12 @@ public partial class MainWindow : Window
             colorMode: query.ColorMode,
             duplexMode: query.DuplexMode,
             status: query.Status);
+        if (request != _auditRequest) return;
+        if (range != _savedRange && range.Save()) _savedRange = range;
+        AuditEmptyText.Visibility = result.TotalCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PrintAuditSummaryTextBlock.Text = $"{query.DisplayRange} 打印总计：{summary.TotalPages} 页 / {summary.TotalSheets} 张";
+        PrintAuditBreakdownTextBlock.Text =
+            $"彩色 {summary.ColorPages} | 黑白 {summary.MonochromePages} | 未知 {summary.UnknownColorPages} | 任务 {summary.JobCount}";
         ReplaceItems(
             _printAuditRecords,
             result.Records.Select(record => new PrintAuditRowViewModel(ToBeijingPrintAudit(record))));
@@ -585,21 +646,28 @@ public partial class MainWindow : Window
     private bool TryGetPrintAuditQueryOptions(out PrintAuditQueryOptions? query, out string errorMessage)
     {
         query = null;
+        if (_auditRange.Kind != "Custom")
+        {
+            var previousEnd = PrintAuditToDatePicker.SelectedDate;
+            SetAuditRange(_auditRange);
+            if (previousEnd != PrintAuditToDatePicker.SelectedDate) _printAuditPage = 1;
+        }
+        var all = _auditRange.Kind == "All";
         var fromDate = PrintAuditFromDatePicker.SelectedDate?.Date;
         var toDate = PrintAuditToDatePicker.SelectedDate?.Date;
-        if (fromDate is null || toDate is null || toDate < fromDate)
+        if (!all && (fromDate is null || toDate is null || toDate < fromDate ||
+                     fromDate == DateTime.MinValue || toDate == DateTime.MaxValue.Date))
         {
             errorMessage = "请选择有效的开始和结束日期";
             return false;
         }
 
-        var fromLocalDate = DateTime.SpecifyKind(fromDate.Value, DateTimeKind.Unspecified);
-        var toExclusiveDate = DateTime.SpecifyKind(toDate.Value.AddDays(1), DateTimeKind.Unspecified);
-        var from = new DateTimeOffset(fromLocalDate, BeijingTimeZone.GetUtcOffset(fromLocalDate));
-        var to = new DateTimeOffset(toExclusiveDate, BeijingTimeZone.GetUtcOffset(toExclusiveDate));
-        var displayRange = fromDate.Value == toDate.Value
-            ? fromDate.Value.ToString("yyyy-MM-dd")
-            : $"{fromDate.Value:yyyy-MM-dd} 至 {toDate.Value:yyyy-MM-dd}";
+        static DateTimeOffset Midnight(DateTime date) =>
+            TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(date, DateTimeKind.Unspecified), BeijingTimeZone);
+        var from = all ? DateTimeOffset.MinValue : Midnight(fromDate!.Value);
+        var to = all ? DateTimeOffset.MaxValue : Midnight(toDate!.Value.AddDays(1));
+        var displayRange = all ? "全部日期" : fromDate == toDate
+            ? $"{fromDate:yyyy-MM-dd}" : $"{fromDate:yyyy-MM-dd} 至 {toDate:yyyy-MM-dd}";
 
         query = new PrintAuditQueryOptions(
             from,
@@ -633,8 +701,7 @@ public partial class MainWindow : Window
     private async void PrintAuditResetButton_Click(object sender, RoutedEventArgs e)
     {
         _printAuditPage = 1;
-        PrintAuditFromDatePicker.SelectedDate = DateTime.Today;
-        PrintAuditToDatePicker.SelectedDate = DateTime.Today;
+        SetAuditRange(new());
         PrintAuditIpTextBox.Clear();
         PrintAuditHostNameTextBox.Clear();
         PrintAuditUserNameTextBox.Clear();
@@ -1302,22 +1369,10 @@ public partial class MainWindow : Window
 
     private void RenderPreviewIcon(ReminderStyleDto style)
     {
-        if (string.Equals(style.IconType, "None", StringComparison.OrdinalIgnoreCase))
-        {
-            ReminderPreviewIconColumn.Width = new GridLength(0);
-            ReminderPreviewIconTextBlock.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        ReminderPreviewIconColumn.Width = new GridLength(52);
-        ReminderPreviewIconTextBlock.Visibility = Visibility.Visible;
-        ReminderPreviewIconTextBlock.Text = style.IconType.Trim().ToUpperInvariant() switch
-        {
-            "INFORMATION" => "ℹ",
-            "ERROR" => "✕",
-            "SUCCESS" => "✓",
-            _ => "⚠"
-        };
+        var symbol = ReminderStyleDefaults.IconSymbol(style.IconType);
+        ReminderPreviewIconColumn.Width = new GridLength(symbol.Length == 0 ? 0 : 52);
+        ReminderPreviewIconTextBlock.Visibility = symbol.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ReminderPreviewIconTextBlock.Text = symbol;
         ReminderPreviewIconTextBlock.Foreground = ParseBrush(style.BorderColor, "#DC2626");
     }
 

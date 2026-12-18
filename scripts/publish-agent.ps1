@@ -6,17 +6,12 @@ param(
     [string]$LogPath,
     [string]$LogLevel,
     [string]$RuntimeIdentifier,
-    [string]$Version = "1.2.6",
     [switch]$SelfContained
 )
 
 $ErrorActionPreference = "Stop"
 $commonScript = Join-Path $PSScriptRoot "Common.ps1"
 . $commonScript
-
-if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Agent version must use major.minor.patch, for example 1.2.6."
-}
 
 $project = Join-Path $PSScriptRoot "..\src\LanAgent\LanAgent.csproj"
 $outputPath = Get-OutputPath -RelativePath $Output
@@ -32,8 +27,7 @@ $publishArguments = @(
     "publish",
     $project,
     "-c", $Configuration,
-    "-o", $outputPath,
-    "-p:Version=$Version"
+    "-o", $outputPath
 )
 
 if ($RuntimeIdentifier) {

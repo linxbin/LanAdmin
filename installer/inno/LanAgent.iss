@@ -1,7 +1,5 @@
 #define MyAppName "LanAdmin Agent"
-#ifndef MyAppVersion
-  #define MyAppVersion "1.2.6"
-#endif
+#define MyAppVersion RemoveFileExt(GetVersionNumbersString("..\..\artifacts\agent\LanAgent.exe"))
 #define MyAppPublisher "LanAdmin"
 #define AgentServiceName "LanAgent"
 

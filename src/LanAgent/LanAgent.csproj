@@ -5,7 +5,6 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>..\..\assets\LanAdmin.ico</ApplicationIcon>
-    <Version>1.2.6</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\LanAdmin.Contracts\LanAdmin.Contracts.csproj" />
